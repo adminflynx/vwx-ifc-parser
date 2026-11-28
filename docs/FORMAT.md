@@ -222,6 +222,15 @@ Corpus: 1627/1820 extrusiones encajan en su caja guardada; casi todas las demás
 tienen perfil circular (aproximado con 64 lados). Falta saber si grupos y muros
 tienen matriz propia.
 
+### 1.10 Losas, columnas y caras de techo (tipo 71)
+
+Espesor `f64` en 0xCC (0xC0 en VW2018) y z **absoluta** de la cara inferior en
+0xD4 (0xC8): en floor-plan las losas de primer piso de 500 de espesor están en 3050
+bajo una capa a 3550, y las de planta baja de 100 en −100. El perfil es el primer
+hijo 2D, como en las extrusiones; el modelo da una `Extrusion` con una traslación z
+relativa a la capa. Cada losa trae además un grupo y un sólido CSG hijos (parece la
+representación 3D calculada). Corpus: 121/121, todas con su `IfcSlab` del Data Manager.
+
 ## 2. Modelo de datos conocido (por el SDK, no por el binario)
 
 Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
@@ -270,6 +279,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
 | 2026-11-28 | (ninguno aún) | Investigación pública: no existe especificación ni parser abierto. Solo la firma en el offset 14. |
+| 2026-11-28 | 67 públicos de GitHub | Losas: perfil, espesor y cota inferior absoluta (121/121). |
 | 2026-11-28 | 67 públicos de GitHub | Elevación, altura de muro y escala de capas (VW2019+). |
 | 2026-11-28 | 67 públicos de GitHub | Matrices de símbolos, barridos, sólidos; instancias de símbolo enlazadas a su definición (969/969). |
 | 2026-11-28 | 67 públicos de GitHub | Los puntos 2D van en orden (y, x) y los ángulos desde el norte en sentido horario: la geometría 2D anterior salía reflejada. Matrices de extrusiones y plug-ins; extrusiones con perfil y profundidad. |

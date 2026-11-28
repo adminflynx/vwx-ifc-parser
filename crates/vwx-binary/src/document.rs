@@ -294,18 +294,28 @@ fn outline(g: &Geometry) -> Option<Vec<[f64; 2]>> {
     }
 }
 
-/// Extrusions (type 24) take their profile from their first child object,
-/// which is then dropped: in Vectorworks it is part of the extrusion, not an
-/// object of its own. The profile is in the extrusion's local frame.
+/// Extrusions (type 24) and slabs (type 71) take their profile from their
+/// first child object, which is then dropped: in Vectorworks it is part of
+/// the body, not an object of its own. The profile is in the local frame;
+/// a slab's bottom height (stored absolute, made relative to the layer
+/// here) becomes a z translation.
 fn build_extrusions(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Option<usize>], rev: u32) {
     let mut drop = std::collections::BTreeSet::new();
     for (i, r) in recs.iter().enumerate() {
-        let (Some(oi), Some(depth)) = (object_of[i], crate::geometry::extrusion_depth(r, rev)) else { continue };
+        let (Some(oi), Some((depth, base))) = (object_of[i], crate::geometry::extrusion_depth(r, rev)) else { continue };
         let id = doc.objects[oi].id.clone();
         let child = doc.objects.iter().position(|o| o.parent.as_deref() == Some(&id));
         let Some(ci) = child else { continue };
         let Some(profile) = doc.objects[ci].geometry.first().and_then(outline) else { continue };
         doc.objects[oi].geometry = vec![Geometry::Extrusion { profile, holes: Vec::new(), depth }];
+        // Slab heights are absolute; the model keeps z relative to the layer.
+        let layer_z = doc.objects[oi].layer.as_ref().and_then(|l| doc.layers.iter().find(|x| &x.name == l)).map_or(0.0, |l| l.elevation);
+        let base = base - layer_z;
+        if base != 0.0 && doc.objects[oi].transform.is_none() {
+            let mut t = vwx_model::Transform::IDENTITY;
+            t.matrix[2][3] = base;
+            doc.objects[oi].transform = Some(t);
+        }
         drop.insert(doc.objects[ci].id.clone());
     }
     doc.objects.retain(|o| !drop.contains(&o.id));

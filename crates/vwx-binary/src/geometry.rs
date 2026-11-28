@@ -43,6 +43,7 @@ pub const EXTRUDE: u8 = 24;
 pub const SWEEP: u8 = 34;
 pub const CSG_SOLID: u8 = 84;
 pub const SOLID: u8 = 95;
+pub const SLAB: u8 = 71;
 pub const PLUGIN: u8 = 86;
 /// Bytes per polyline vertex.
 const PATH_VERTEX_SIZE: usize = 36;
@@ -262,13 +263,20 @@ pub fn transform(rec: &RawRecord<'_>, format_revision: u32) -> Option<Transform>
     Some(Transform { matrix: [m(0), m(1), m(2)] })
 }
 
-/// Extrusion depth along the local z axis (type 24), at 0xAC (0xA0 in VW2018).
-/// The profile is the first child object (a closed 2D shape).
-pub fn extrusion_depth(rec: &RawRecord<'_>, format_revision: u32) -> Option<f64> {
-    if rec.type_code != EXTRUDE {
-        return None;
-    }
-    f64_at(rec.data, if is_2019(format_revision) { 0xAC } else { 0xA0 }).filter(|d| *d >= 0.0)
+/// Depth and base height of bodies made by extruding their first child
+/// object (a closed 2D shape), in the object's local frame:
+/// - extrusion (24): depth at 0xAC (0xA0 in VW2018), base 0;
+/// - slab / column / roof face (71): thickness at 0xCC (0xC0) and the
+///   absolute z of its bottom at 0xD4 (0xC8): first-floor slabs 500 thick
+///   sit at 3050 under a layer at 3550.
+pub fn extrusion_depth(rec: &RawRecord<'_>, format_revision: u32) -> Option<(f64, f64)> {
+    let sh = if is_2019(format_revision) { 0xC } else { 0 };
+    let (depth, base) = match rec.type_code {
+        EXTRUDE => (f64_at(rec.data, 0xA0 + sh)?, 0.0),
+        SLAB => (f64_at(rec.data, 0xC0 + sh)?, f64_at(rec.data, 0xC8 + sh)?),
+        _ => return None,
+    };
+    (depth >= 0.0 && base.abs() < 1e7).then_some((depth, base))
 }
 
 /// Straight wall (type 68). VW2019+: start x, y at 0x9E, end at 0xAE, one

@@ -124,7 +124,7 @@ fn simple_2d_geometry_decodes() {
         }
         let c = vwx_binary::Container::parse(&bytes).unwrap();
         let doc = vwx_binary::document::build(&c, None).unwrap();
-        for o in doc.objects.iter().filter(|o| matches!(o.type_code, 2..=6 | 21 | 68)) {
+        for o in doc.objects.iter().filter(|o| matches!(o.type_code, 2..=6 | 21 | 24 | 68 | 71)) {
             let e = seen.entry(o.type_code).or_default();
             e.0 += 1;
             e.1 += usize::from(!o.geometry.is_empty());
@@ -140,6 +140,8 @@ fn simple_2d_geometry_decodes() {
     assert!(ratio(6).is_none_or(|r| r > 0.9), "arcs: {seen:?}");
     assert!(ratio(21).is_none_or(|r| r > 0.95), "polylines: {seen:?}");
     assert!(ratio(68).is_none_or(|r| r > 0.9), "walls: {seen:?}");
+    assert!(ratio(24).is_none_or(|r| r > 0.75), "extrusions: {seen:?}");
+    assert!(ratio(71).is_none_or(|r| r > 0.8), "slabs: {seen:?}");
 }
 
 /// Plan box of an extrusion in its parent's frame (own transform only):
