@@ -1,0 +1,67 @@
+//! Checks against the local sample corpus in `samples/private/`.
+//! Skipped (passes trivially) when the folder is absent, e.g. in CI.
+
+use std::path::PathBuf;
+use vwx_binary::Header;
+
+fn corpus() -> Vec<PathBuf> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/private");
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vwx")) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn every_sample_header_parses_and_size_matches() {
+    let files = corpus();
+    let mut checked = 0;
+    for f in &files {
+        let bytes = std::fs::read(f).unwrap();
+        if bytes.len() < 0x98 {
+            continue; // e.g. Git LFS pointer files
+        }
+        let h = match Header::parse(&bytes) {
+            Ok(h) => h,
+            // Some repositories store encrypted scripts with a .vwx extension.
+            Err(vwx_binary::HeaderError::NoSignature) => {
+                eprintln!("not a Vectorworks document: {}", f.display());
+                continue;
+            }
+            Err(e) => panic!("{}: {e}", f.display()),
+        };
+        assert_eq!(h.declared_size as usize, bytes.len(), "{}", f.display());
+        assert!(h.app_version.0 >= 13, "{}", f.display());
+        checked += 1;
+    }
+    eprintln!("checked {checked} sample headers");
+}
+
+#[test]
+fn bodies_of_vw2016_and_later_tile_into_records() {
+    let mut checked = 0;
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(h) = Header::parse(&bytes) else { continue };
+        if h.app_version.0 < 21 {
+            continue; // VW13 (2008) uses another record layout, not handled yet
+        }
+        let c = vwx_binary::Container::parse(&bytes).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+        let recs = vwx_binary::records(&c.body).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+        assert!(recs.iter().any(|r| r.type_code == 31), "{}: no layer record", f.display());
+        assert!(recs.iter().any(|r| r.type_code == 94), "{}: no class record", f.display());
+        checked += 1;
+    }
+    eprintln!("tiled {checked} sample bodies");
+}

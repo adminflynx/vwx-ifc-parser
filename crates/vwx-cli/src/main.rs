@@ -3,7 +3,16 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
-use vwx_binary::{diff, header::Header, hexdump::hexdump, scan};
+use vwx_binary::{diff, header::Header, hexdump::hexdump, record, scan, Container};
+use vwx_model::ObjectType;
+
+fn type_name(code: u8) -> String {
+    match ObjectType::from_code(code as u16) {
+        ObjectType::Unknown(_) if code == record::AUX_DATA_TYPE => "AuxData".into(),
+        ObjectType::Unknown(_) => "?".into(),
+        t => format!("{t:?}"),
+    }
+}
 
 #[derive(Parser)]
 #[command(name = "vwx", version, about = "Inspect and reverse engineer Vectorworks .vwx files")]
@@ -54,6 +63,20 @@ enum Command {
         #[arg(long, default_value_t = 1e-6)]
         epsilon: f64,
     },
+    /// Write the decoded (decompressed) body to a file.
+    Body { file: PathBuf, out: PathBuf },
+    /// List the object records of the body.
+    Records {
+        file: PathBuf,
+        /// Only records of this object type.
+        #[arg(long = "type")]
+        type_code: Option<u8>,
+        /// Print UTF-16 strings found in each record.
+        #[arg(long)]
+        strings: bool,
+    },
+    /// Count records per object type.
+    Types { file: PathBuf },
     /// Compare two files byte by byte.
     Diff {
         a: PathBuf,
@@ -85,8 +108,15 @@ fn main() -> Result<()> {
             println!("file: {} ({} bytes)", file.display(), bytes.len());
             match Header::parse(&bytes) {
                 Ok(h) => println!(
-                    "header: {} {} (version {:?}), prefix {:02x?}",
-                    h.product, h.version_text, h.version, h.prefix
+                    "header: \"{}\", saved by {}.{}.{} ({}), build {}, format revision {:#x}, internal version {:#x}",
+                    h.version_text,
+                    h.app_version.0,
+                    h.app_version.1,
+                    h.app_version.2,
+                    h.app_year().map(|y| y.to_string()).unwrap_or_default(),
+                    h.build,
+                    h.format_revision,
+                    h.internal_version
                 ),
                 Err(e) => println!("header: {e}"),
             }
@@ -151,6 +181,42 @@ fn main() -> Result<()> {
                 for (o, le) in scan::find_f64(&bytes, n, epsilon) {
                     println!("{o:#010x}\tf64 {}", if le { "LE" } else { "BE" });
                 }
+            }
+        }
+        Command::Body { file, out } => {
+            let c = Container::parse(&read(&file)?)?;
+            std::fs::write(&out, &c.body)?;
+            println!("{:?} body at {:#x}: {} bytes -> {}", c.encoding, c.body_offset, c.body.len(), out.display());
+        }
+        Command::Records { file, type_code, strings } => {
+            let c = Container::parse(&read(&file)?)?;
+            let recs = record::records(&c.body);
+            let (list, err) = match recs {
+                Ok(r) => (r, None),
+                Err(e) => (Vec::new(), Some(e)),
+            };
+            for r in list.iter().filter(|r| type_code.is_none_or(|t| t == r.type_code)) {
+                let tag = r.fourcc().map(|f| String::from_utf8_lossy(&f).into_owned()).unwrap_or_default();
+                print!("{:#010x}\t{:#7x}\ttype {:3} {:<22}\tidx {:3}\tflags {:#04x}\t{tag}", r.offset, r.len, r.type_code, type_name(r.type_code), r.index, r.flags);
+                if strings {
+                    print!("\t{:?}", r.utf16_strings(3));
+                }
+                println!();
+            }
+            if let Some(e) = err {
+                println!("error: {e}");
+            }
+        }
+        Command::Types { file } => {
+            let c = Container::parse(&read(&file)?)?;
+            let recs = record::records(&c.body)?;
+            let mut counts = std::collections::BTreeMap::new();
+            for r in &recs {
+                *counts.entry(r.type_code).or_insert(0usize) += 1;
+            }
+            println!("{} records ({:?} body, {} bytes)", recs.len(), c.encoding, c.body.len());
+            for (t, n) in counts {
+                println!("{t:4} {:<24} {n}", type_name(t));
             }
         }
         Command::Diff { a, b, merge_gap, context } => {

@@ -4,12 +4,68 @@ Documento vivo. Cada hecho marcado **Confirmado** debe tener una prueba con un a
 
 ## 1. Lo confirmado
 
-| Offset | Tamaño | Contenido | Estado | Fuente |
-|---|---|---|---|---|
-| 0 | 14 | Desconocido | Por investigar | |
-| 14 | variable | Texto ASCII `VectorWorks <versión>` (p. ej. `VectorWorks 11`) | Confirmado públicamente | [PRONOM fmt/1141](https://pronom.nationalarchives.gov.uk/fmt/1141) |
+Verificado con 66 archivos públicos de GitHub guardados por Vectorworks 13 (2008)
+a 31 (2026). La lista de archivos usados está en `samples/private/public/MANIFEST.tsv`
+(fuera de git). Las pruebas `crates/vwx-binary/tests/corpus.rs` lo comprueban.
 
-Implementado en `crates/vwx-binary/src/header.rs`.
+### 1.1 Estructura general
+
+```text
+0x00        Cabecera, 0x98 bytes, BIG-ENDIAN
+0x94        Bloque de prefijo, longitud = valor u32 de 0x00, LITTLE-ENDIAN
+            (preferencias del documento: unidades, vista previa JPEG, etc.)
+0x94+rev    Cuerpo:
+              VW2016 a VW2019: registros sin comprimir
+              VW2021 en adelante: trozos [u32 LE longitud][flujo Snappy "raw"]
+              hasta el final del archivo; cada trozo se descomprime a 1 MiB
+              (uno con un objeto grande puede ser mayor)
+```
+
+### 1.2 Cabecera (big-endian)
+
+| Offset | Tipo | Contenido |
+|---|---|---|
+| 0x00 | u32 | Revisión de formato = longitud del bloque de prefijo (0x858 VW13, 0x8a8 VW21, 0x9c0 VW23, 0x9d4 VW24, 0x9e0 VW26+) |
+| 0x04 | u32 | Siempre 0 |
+| 0x08 | u32 | Siempre 0x94 (offset del prefijo) |
+| 0x0C | u16 | Longitud N del bloque de identificación (32) |
+| 0x0E | N bytes | Textos separados por NUL: `VW<creado> VW<guardado>` y código de licencia |
+| 0x36 | u16 | Versión interna (0x92 VW13 … 0xe4 VW31) |
+| 0x3A | texto | `VectorWorks` |
+| 0x46 | 3 × u8 | Versión de la aplicación que guardó: mayor, menor, parche (31 = 2026) |
+| 0x50 | u32 | Número de build |
+| 0x54 | u32 | Tamaño total del archivo |
+| 0x58, 0x5C | u32 | Desconocidos |
+| 0x62 | texto | `BUILD: n` |
+| 0x8C | u32 | Contador pequeño, desconocido |
+| 0x94 | u32 LE | Repite el valor de 0x00, ya en little-endian |
+
+Nota de privacidad: el código de licencia identifica la instalación que guardó el archivo.
+
+### 1.3 Registros del cuerpo
+
+El cuerpo descomprimido es una secuencia plana de registros que lo cubre exactamente
+(comprobado en los 51 archivos VW2016+). Cabecera común, little-endian:
+
+| Offset | Tipo | Contenido |
+|---|---|---|
+| 0x00 | u32 | Longitud del registro, incluido este campo |
+| 0x08 | u32 | 0x05792CA4 en la mayoría (desconocido) |
+| 0x19 | u8 | **Tipo de objeto**, misma numeración que `GetTypeN` |
+| 0x1A | u8 | Índice dentro del tipo (clases, formatos de registro) |
+| 0x1F | u8 | Banderas (0x40, 0x41, 0x48, 0xC0) |
+
+Tipos vistos y confirmados por su contenido: 2 línea, 3 rectángulo, 5 polígono,
+6 arco, 11 grupo, 16 definición de símbolo, 21 polilínea, 24 extrusión, 31 capa,
+47 formato de registro (contiene los nombres de campo, p. ej. `IFC_UUID`,
+`DoorWidth`), 48 registro, 49 script del documento (texto Python), 51 paleta de
+scripts, 68 muro, 84 sólido CSG, 86 objeto plug-in, 94 clase, 119 relleno de imagen.
+
+El tipo 76 es un bloque de datos auxiliares con una etiqueta de 4 caracteres en
+0x50 (`TDMD`, `NCLS`, `NCVS`, `TSPC`...). Es el tipo más frecuente. Los
+registros de tipo 0 y longitud 0x58 parecen marcadores de fin de lista.
+
+VW13 (2008) usa otra disposición de registros; queda fuera por ahora.
 
 ## 2. Modelo de datos conocido (por el SDK, no por el binario)
 
@@ -39,16 +95,19 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 
 ## 3. Preguntas abiertas, en orden
 
-1. ¿El cuerpo del archivo está comprimido o cifrado? (`vwx entropy`, `vwx streams`)
-2. ¿Qué son los 14 bytes iniciales? ¿Longitudes, offsets, banderas, orden de bytes?
-3. ¿Cómo se delimitan los objetos? Buscar el número de tipo (2, 3, 31, 68...) junto a
-   longitudes al añadir un solo objeto.
-4. ¿Dónde están las tablas de nombres (capas, clases, formatos de registro)?
+1. ~~Compresión del cuerpo~~ (Snappy, resuelto).
+2. ~~Cabecera inicial~~ (resuelto salvo 0x58, 0x5C, 0x8C).
+3. ~~Delimitación de objetos~~ (registros con longitud, resuelto).
+4. Campos de la cabecera de registro entre 0x04 y 0x38: ¿identificador, padre,
+   siguiente objeto, capa, clase? El GUID de 16 bytes cerca de 0x38 parece el UUID del objeto.
+5. Nombres de capas y clases: no aparecen como texto dentro de su registro;
+   buscar una tabla de nombres.
+6. ¿Dónde están las tablas de nombres (capas, clases, formatos de registro)?
    (`vwx find --text`)
-5. Codificación de coordenadas: dibujar valores reconocibles (1234.5 mm) y buscarlos
+7. Codificación de coordenadas: dibujar valores reconocibles (1234.5 mm) y buscarlos
    con `vwx find --number`.
-6. Codificación de registros y property sets IFC.
-7. Geometría de objetos paramétricos (muros, losas, plug-ins): ¿se guarda la geometría
+8. Codificación de registros y property sets IFC (el XML `CustomPSetsData` está en un bloque `TSPC`).
+9. Geometría de objetos paramétricos (muros, losas, plug-ins): ¿se guarda la geometría
    resultante o solo los parámetros?
 
 ## 4. Bitácora
@@ -56,3 +115,4 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
 | 2026-11-28 | (ninguno aún) | Investigación pública: no existe especificación ni parser abierto. Solo la firma en el offset 14. |
+| 2026-11-28 | 67 públicos de GitHub | Cabecera big-endian decodificada; tamaño del prefijo = revisión de formato; cuerpo Snappy en trozos desde VW2021; registros con longitud y tipo `GetTypeN` en 0x19. |
