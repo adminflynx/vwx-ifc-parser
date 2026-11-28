@@ -347,6 +347,29 @@ fn outline(g: &Geometry) -> Option<Vec<[f64; 2]>> {
     }
 }
 
+/// Any 2D curve as a profile for revolutions.
+fn curve(g: &Geometry) -> Option<vwx_model::Profile2D> {
+    let flat = |p: &[[f64; 3]]| p.iter().map(|q| [q[0], q[1]]).collect();
+    match g {
+        Geometry::Line { start, end } => Some(vwx_model::Profile2D { points: vec![[start[0], start[1]], [end[0], end[1]]], closed: false }),
+        Geometry::Polyline { points, closed } | Geometry::Path { points, closed, .. } => {
+            Some(vwx_model::Profile2D { points: flat(points), closed: *closed })
+        }
+        Geometry::Arc { center, radius, start_deg, sweep_deg } => {
+            let full = sweep_deg.abs() >= 360.0 - 1e-9;
+            let n = ((sweep_deg.abs() / 360.0 * 64.0).ceil() as usize).max(2);
+            let pts = (0..n + usize::from(!full))
+                .map(|i| {
+                    let a = (start_deg + sweep_deg * i as f64 / n as f64).to_radians();
+                    [center[0] + radius * a.cos(), center[1] + radius * a.sin()]
+                })
+                .collect();
+            Some(vwx_model::Profile2D { points: pts, closed: full })
+        }
+        _ => None,
+    }
+}
+
 /// Extrusions (type 24) and slabs (type 71) take their profile from their
 /// first child object, which is then dropped: in Vectorworks it is part of
 /// the body, not an object of its own. The profile is in the local frame;
@@ -361,6 +384,23 @@ fn build_extrusions(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Opt
         }
     }
     for (i, r) in recs.iter().enumerate() {
+        if let (Some(oi), Some((start_deg, angle_deg, pitch))) = (object_of[i], crate::geometry::sweep_params(r)) {
+            // Sweeps revolve every 2D child (one closed profile, or a set of
+            // lines and arcs); loci stay as children.
+            let id = doc.objects[oi].id.clone();
+            let mut profiles = Vec::new();
+            for (ci, c) in doc.objects.iter().enumerate().filter(|(_, o)| o.parent.as_deref() == Some(&id)) {
+                let lenient = || rec_of[ci].and_then(|ri| crate::geometry::profile(&recs[ri], rev));
+                if let Some(p) = c.geometry.first().cloned().or_else(lenient).as_ref().and_then(curve) {
+                    profiles.push(p);
+                    drop.insert(c.id.clone());
+                }
+            }
+            if !profiles.is_empty() {
+                doc.objects[oi].geometry = vec![Geometry::Revolution { profiles, start_deg, angle_deg, pitch }];
+            }
+            continue;
+        }
         let (Some(oi), Some((depth, base))) = (object_of[i], crate::geometry::extrusion_depth(r, rev)) else { continue };
         let id = doc.objects[oi].id.clone();
         let child = doc.objects.iter().position(|o| o.parent.as_deref() == Some(&id));

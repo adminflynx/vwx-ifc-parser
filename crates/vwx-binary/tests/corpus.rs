@@ -124,7 +124,7 @@ fn simple_2d_geometry_decodes() {
         }
         let c = vwx_binary::Container::parse(&bytes).unwrap();
         let doc = vwx_binary::document::build(&c, None).unwrap();
-        for o in doc.objects.iter().filter(|o| matches!(o.type_code, 2..=6 | 9 | 10 | 17 | 21 | 24 | 25 | 40 | 68 | 71)) {
+        for o in doc.objects.iter().filter(|o| matches!(o.type_code, 2..=6 | 9 | 10 | 17 | 21 | 24 | 25 | 34 | 40 | 68 | 71)) {
             let e = seen.entry(o.type_code).or_default();
             e.0 += 1;
             let ok = match o.geometry.first() {
@@ -150,6 +150,7 @@ fn simple_2d_geometry_decodes() {
     assert!(ratio(40).is_none_or(|r| r > 0.8), "meshes: {seen:?}");
     assert!(ratio(9).is_none_or(|r| r > 0.95) && ratio(17).is_none_or(|r| r > 0.95), "loci: {seen:?}");
     assert!(ratio(10).is_none_or(|r| r > 0.95), "texts: {seen:?}");
+    assert!(ratio(34).is_none_or(|r| r > 0.9), "sweeps: {seen:?}");
 }
 
 /// Plan box of an extrusion in its parent's frame (own transform only):

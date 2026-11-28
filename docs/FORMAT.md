@@ -293,6 +293,16 @@ Coordenadas 3D en marco normal (x, y, z), sin el cambio de ejes de lo 2D.
   cierra el registro, con `\r` entre líneas. Las alineaciones se confirmaron con
   la posición del ancla dentro de la caja. Corpus: 46868/46868.
 
+### 1.14 Barridos (34)
+
+Matriz como las extrusiones (0xC0, 0xCC en VW2019+). Los parámetros se cuentan
+desde el final del registro, igual en todas las versiones: ángulo inicial en
+len−36, ángulo de segmento (solo visualización) en len−28, paso (hélice) en len−20 y
+ángulo barrido en len−12, todos `f64`. Los perfiles son los hijos 2D (un perfil
+cerrado, o varias líneas y arcos); se revolucionan sobre el eje y local por el
+origen: con ese eje 39 de 59 barridos caen en su caja guardada (con el eje x,
+ninguno). El modelo da `Geometry::Revolution`. Corpus: 59/59.
+
 ## 2. Modelo de datos conocido (por el SDK, no por el binario)
 
 Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
@@ -337,12 +347,14 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
    resultante o solo los parámetros? En parte: muros y losas tienen sus parámetros
    decodificados; el cuerpo calculado está como Parasolid XT en el tipo 114 (sección 1.12).
 10. Lectura del Parasolid XT binario (caras y superficies) para sólidos sin historial.
-11. Parámetros de las operaciones de un operando (16, 17, 19) y de los barridos (34).
+11. Parámetros de las operaciones de un operando (16, 17, 19).
+12. Curvas y superficies NURBS (111, 113): ~950 de cada una, casi todas en Payne y SkatePark2.
 
 ## 4. Bitácora
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-28 | 67 públicos de GitHub | Barridos: parámetros desde el final del registro y eje y local (59/59). |
 | 2026-11-28 | 67 públicos de GitHub | Texto (contenido, ancla, giro, alineación, tamaño) y loci 2D/3D, todos decodificados. |
 | 2026-11-28 | 67 públicos de GitHub | Sólidos CSG: operación y operandos (202/209); caché 114 con alambre y Parasolid XT; perfiles fuera de caja (2296/2321 extrusiones). |
 | 2026-11-28 | 67 públicos de GitHub | Polígonos 3D (108/113), mallas con vértices y caras (55/55). |

@@ -290,6 +290,11 @@ pub enum Geometry {
     /// keep their own geometry and transform, relative to this object, and
     /// should not be exported on their own (`IfcBooleanResult`).
     Boolean { operation: BooleanOp, operands: Vec<String> },
+    /// Sweep (type 34): the profiles revolved about the local y axis through
+    /// the origin, from `start_deg` over `angle_deg`, rising `pitch` along the
+    /// axis per turn (0 for a plain revolution: `IfcRevolvedAreaSolid` with
+    /// axis (0, 1, 0) for a closed profile).
+    Revolution { profiles: Vec<Profile2D>, start_deg: f64, angle_deg: f64, #[serde(default)] pitch: f64 },
     /// 2D or 3D locus (types 17 and 9).
     Point { position: [f64; 3] },
     /// Text block (type 10). `position` is the anchor named by the two
@@ -324,6 +329,13 @@ pub enum TextVertical {
     Center,
     BottomBaseline,
     Bottom,
+}
+
+/// A 2D curve in an object's local frame, for revolutions.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Profile2D {
+    pub points: Vec<[f64; 2]>,
+    pub closed: bool,
 }
 
 /// Operation of a CSG solid.

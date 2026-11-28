@@ -405,7 +405,7 @@ pub fn to_plan(g: Geometry) -> Geometry {
             depth,
         },
         Geometry::Mesh { vertices, faces } => Geometry::Mesh { vertices: vertices.into_iter().map(swap).collect(), faces },
-        g @ (Geometry::Boolean { .. } | Geometry::Point { .. } | Geometry::Text { .. }) => g,
+        g @ (Geometry::Boolean { .. } | Geometry::Point { .. } | Geometry::Text { .. } | Geometry::Revolution { .. }) => g,
     }
 }
 
@@ -451,6 +451,21 @@ pub fn extrusion_depth(rec: &RawRecord<'_>, format_revision: u32) -> Option<(f64
         _ => return None,
     };
     (depth >= 0.0 && base.abs() < 1e7).then_some((depth, base))
+}
+
+/// Sweep (type 34) parameters, counted from the end of the record in every
+/// layout: start angle at len-36, segment angle (display only) at len-28,
+/// pitch at len-20 and sweep angle at len-12, all f64, then 4 bytes.
+/// Returns (start, angle, pitch).
+pub fn sweep_params(rec: &RawRecord<'_>) -> Option<(f64, f64, f64)> {
+    if rec.type_code != SWEEP {
+        return None;
+    }
+    let d = rec.data;
+    let end = d.len();
+    let at = |back: usize| end.checked_sub(back).and_then(|o| f64_at(d, o));
+    let (start, segment, pitch, angle) = (at(36)?, at(28)?, at(20)?, at(12)?);
+    (segment > 0.0 && segment <= 360.0 && angle.abs() <= 360.0 * 64.0 && angle != 0.0).then_some((start, angle, pitch))
 }
 
 /// Operation code of a CSG solid (type 84), one byte at 0x171 (0x17D in
@@ -677,6 +692,19 @@ mod tests {
         d[0x19] = LOCUS_3D;
         d.extend(f64::to_le_bytes(5.0));
         assert_eq!(decode(&raw(&d), 0x9e0), Some(Geometry::Point { position: [-2250.0, 3750.0, 5.0] }));
+    }
+
+    #[test]
+    fn reads_sweep_parameters_from_the_end() {
+        // VW2026 sweep: 0 deg start, 15 deg segments, no pitch, 360 deg.
+        let mut d = vec![0u8; 356];
+        d[0x19] = SWEEP;
+        for (o, v) in [(0x140, 0.0), (0x148, 15.0), (0x150, 0.0), (0x158, 360.0)] {
+            d[o..o + 8].copy_from_slice(&f64::to_le_bytes(v));
+        }
+        assert_eq!(sweep_params(&raw(&d)), Some((0.0, 360.0, 0.0)));
+        d[0x148..0x150].copy_from_slice(&f64::to_le_bytes(0.0));
+        assert_eq!(sweep_params(&raw(&d)), None);
     }
 
     #[test]
