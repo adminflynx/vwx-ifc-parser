@@ -272,8 +272,10 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
             _ => {}
         }
     }
-    build_extrusions(&mut doc, &recs, &object_of, h.format_revision);
+    // place_walls first: build_extrusions removes objects, which shifts the
+    // indices in object_of.
     place_walls(&mut doc, &recs, &object_of, h.format_revision);
+    build_extrusions(&mut doc, &recs, &object_of, h.format_revision);
     Ok(doc)
 }
 
