@@ -36,7 +36,7 @@ fn utf16(d: &[u8]) -> Option<String> {
     if !d.len().is_multiple_of(2) {
         return None;
     }
-    let units: Vec<u16> = d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = crate::utf16le_units(d);
     String::from_utf16(&units).ok()
 }
 

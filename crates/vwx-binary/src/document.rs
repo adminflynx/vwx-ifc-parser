@@ -92,7 +92,7 @@ pub fn trailing_name(r: &RawRecord<'_>) -> Option<String> {
         if len == 0 || !len.is_multiple_of(2) || start + 4 + len != end {
             continue;
         }
-        let units: Vec<u16> = d[start + 4..end].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = crate::utf16le_units(&d[start + 4..end]);
         if let Ok(s) = String::from_utf16(&units) {
             if s.chars().all(|c| !c.is_control()) {
                 best = Some(s);

@@ -6,7 +6,6 @@ members = ["crates/vwx-model", "crates/vwx-binary", "crates/vwx-cli"]
 version = "0.1.0"
 edition = "2021"
 license = "UNLICENSED"
-repository = "https://github.com/adminflynx/vwx-ifc-parser"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

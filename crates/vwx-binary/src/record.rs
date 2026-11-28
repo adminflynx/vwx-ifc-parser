@@ -45,8 +45,7 @@ impl<'a> RawRecord<'a> {
         let mut out = Vec::new();
         for parity in 0..2 {
             let mut cur = Vec::new();
-            for chunk in self.data[parity..].chunks_exact(2) {
-                let u = u16::from_le_bytes([chunk[0], chunk[1]]);
+            for u in crate::utf16le_units(&self.data[parity..]) {
                 if u >= 0x20 && u != 0xFFFF && !(0xD800..0xE000).contains(&u) {
                     cur.push(u);
                 } else {

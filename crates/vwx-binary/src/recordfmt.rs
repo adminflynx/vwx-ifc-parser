@@ -64,7 +64,7 @@ fn u32_at(d: &[u8], o: usize) -> Option<u32> {
 }
 
 fn utf16_until_nul(d: &[u8]) -> String {
-    let units: Vec<u16> = d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+    let units: Vec<u16> = crate::utf16le_units(d).into_iter().take_while(|&u| u != 0).collect();
     String::from_utf16_lossy(&units)
 }
 
@@ -132,7 +132,7 @@ impl Format {
                         return None;
                     }
                     saw_text = true;
-                    let units: Vec<u16> = d[s + off..s + off + len].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                    let units: Vec<u16> = crate::utf16le_units(&d[s + off..s + off + len]);
                     Value::Text(String::from_utf16_lossy(&units))
                 }
                 FieldType::Boolean => Value::Bool(*d.get(o)? != 0),
