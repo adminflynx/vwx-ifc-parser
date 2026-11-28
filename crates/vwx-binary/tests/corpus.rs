@@ -283,3 +283,23 @@ fn csg_solids_reference_their_operands() {
     // No corpus in CI: nothing to check.
     assert!(binary == 0 || two_plus * 100 >= binary * 95, "{two_plus}/{binary}");
 }
+
+#[test]
+fn layers_get_a_scale() {
+    let (mut n, mut scaled) = (0, 0);
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(h) = Header::parse(&bytes) else { continue };
+        if h.app_version.0 < 23 {
+            continue;
+        }
+        let c = vwx_binary::Container::parse(&bytes).unwrap();
+        let doc = vwx_binary::document::build(&c, None).unwrap();
+        for l in &doc.layers {
+            n += 1;
+            scaled += usize::from(l.scale.is_some());
+        }
+    }
+    eprintln!("layers with a scale: {scaled}/{n}");
+    assert!(scaled * 100 >= n * 95, "{scaled}/{n}");
+}

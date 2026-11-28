@@ -192,10 +192,17 @@ matriz del contenedor (ver 1.9).
 
 ### 1.8b Capas (tipo 31)
 
-VW2019+: elevación `f64` en 0x20E, altura de muro por defecto en 0x216 y escala en
-0x28A. Confirmado en floor-plan: las capas "FF" están a 3550 y las "GF" a 0. Las z de
-los objetos son relativas a la elevación de su capa. En VW2018 la disposición
-cambia: 0x202 parece la elevación (1219,2 en Theater), sin confirmar, y no se aplica.
+Tras la caja de la capa (termina en 0x1FC; 0x1F0 en VW2018/2019) viene un bloque
+cuyo largo depende de la versión que guardó, no de la revisión de formato: 18 bytes
+hasta VW2024, 36 en VW2025 y 34 en VW2026. Termina en un campo X (`f64`, casi
+siempre 1000; 1219,2 en Theater, 1250 en WallTest) seguido de `u16` 1, y la escala
+es el `f64` en X + 0x6C (142 de 143 capas). Solo el bloque de VW2026 trae elevación
+y altura de muro por defecto, en X − 0x10 y X − 8 (0x20E y 0x216). Confirmado en
+floor-plan: las capas "FF" están a 3550 y las "GF" a 0. Las z de los objetos son
+relativas a la elevación de su capa. Antes se leía 0x20E en todo VW2019+, lo que
+en archivos de VW2022/2024 tomaba X (1000) como elevación. En las otras versiones
+la elevación no se ha encontrado (ningún archivo del corpus tiene capas a distinta
+altura) y queda en 0.
 El tipo de capa (diseño u hoja) aún no se distingue.
 
 ### 1.9 Matrices y extrusiones (tipo 24)
@@ -354,6 +361,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-28 | 67 públicos de GitHub | Capas: bloque de largo variable según la versión que guardó; escala en todas, elevación solo en VW2026 (corrige elevación 1000 falsa en VW2022/2024). |
 | 2026-11-28 | 67 públicos de GitHub | Barridos: parámetros desde el final del registro y eje y local (59/59). |
 | 2026-11-28 | 67 públicos de GitHub | Texto (contenido, ancla, giro, alineación, tamaño) y loci 2D/3D, todos decodificados. |
 | 2026-11-28 | 67 públicos de GitHub | Sólidos CSG: operación y operandos (202/209); caché 114 con alambre y Parasolid XT; perfiles fuera de caja (2296/2321 extrusiones). |

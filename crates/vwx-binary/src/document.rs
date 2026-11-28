@@ -64,18 +64,31 @@ fn attach_record(obj: &mut Object, format: &str, plugin_parameters: bool, values
 }
 
 
-/// Layer elevation, default wall height and scale (VW2019+ only: f64 at
-/// 0x20E, 0x216 and 0x28A). Confirmed on a file whose first-floor layers
-/// sit at 3550 and ground-floor layers at 0. VW2018 layers use another
-/// layout and keep the defaults.
-fn layer_levels(r: &RawRecord<'_>, rev: u32) -> (f64, f64, Option<f64>) {
-    let f = |o: usize| {
-        r.data.get(o..o + 8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).filter(|v| v.is_finite() && v.abs() < 1e7)
-    };
-    if rev < crate::geometry::REVISION_2019 {
+/// Layer elevation, default wall height and scale.
+///
+/// After the layer's box (ending at 0x1FC, 0x1F0 in VW2018/2019) comes a
+/// block whose length depends on the saving version: 18 bytes up to VW2024,
+/// 36 in VW2025, 34 in VW2026. It ends at a field `X` (f64, often 1000)
+/// followed by u16 1; the scale is the f64 at X + 0x6C. Only the VW2026
+/// block is understood: elevation and default wall height are the f64 at
+/// X - 0x10 and X - 8 (0x20E and 0x216), confirmed on a file whose first-floor
+/// layers sit at 3550. Other versions keep elevation 0.
+fn layer_levels(r: &RawRecord<'_>) -> (f64, f64, Option<f64>) {
+    let d = r.data;
+    let f = |o: usize| d.get(o..o + 8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).filter(|v| v.is_finite() && v.abs() < 1e7);
+    let one = |o: usize| d.get(o..o + 2) == Some(&[1, 0][..]);
+    const VW2026: usize = 0x1FC + 34;
+    let Some(x) = [VW2026, 0x1FC + 36, 0x1FC + 18, 0x1F0 + 18]
+        .into_iter()
+        .find(|&x| one(x + 8) && f(x + 0x6C).is_some_and(|s| s > 0.0))
+    else {
         return (0.0, 0.0, None);
+    };
+    let scale = f(x + 0x6C);
+    if x != VW2026 {
+        return (0.0, 0.0, scale);
     }
-    (f(0x20E).unwrap_or(0.0), f(0x216).filter(|v| *v >= 0.0).unwrap_or(0.0), f(0x28A).filter(|v| *v > 0.0))
+    (f(x - 0x10).unwrap_or(0.0), f(x - 8).filter(|v| *v >= 0.0).unwrap_or(0.0), scale)
 }
 
 /// Symbol instances (type 15) name their definition by its name-table
@@ -225,7 +238,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
             ObjectType::Layer => {
                 let name = name_of(r).unwrap_or_else(|| format!("Layer {}", name_index(r)));
                 layer_of[i] = Some(name.clone());
-                let (elevation, wall_height, scale) = layer_levels(r, h.format_revision);
+                let (elevation, wall_height, scale) = layer_levels(r);
                 doc.layers.push(Layer {
                     name,
                     kind: LayerKind::Design,
@@ -490,6 +503,24 @@ fn is_model_object(t: ObjectType) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layer_block_depends_on_the_saving_version() {
+        let layer = |x: usize, elevation: f64| {
+            let mut d = vec![0u8; 0x2C0];
+            d[0x19] = 31;
+            d[x..x + 8].copy_from_slice(&1000.0f64.to_le_bytes());
+            d[x + 8] = 1;
+            d[x + 0x6C..x + 0x74].copy_from_slice(&100.0f64.to_le_bytes());
+            d[0x20E..0x216].copy_from_slice(&elevation.to_le_bytes());
+            d
+        };
+        let levels = |d: &[u8]| layer_levels(&RawRecord { offset: 0, len: d.len(), type_code: 31, index: 1, flags: 0, data: d });
+        // VW2026: elevation at 0x20E.
+        assert_eq!(levels(&layer(0x21E, 3550.0)), (3550.0, 0.0, Some(100.0)));
+        // VW2022: 0x20E holds X itself (1000), not an elevation.
+        assert_eq!(levels(&layer(0x20E, 1000.0)), (0.0, 0.0, Some(100.0)));
+    }
 
     #[test]
     fn reads_trailing_layer_name() {
