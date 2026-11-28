@@ -19,7 +19,8 @@
 //!
 //! ```text
 //! P+0x00  u32 index of the record format (same index as the name table)
-//! S       value block, S = P+6 (VW2018) or P+8 (VW2021+)
+//! P+0x04  u16 field count N, then (VW2021+) N flag bytes (1 = default?)
+//! S       value block, S = P+6 (VW2018) or P+6+N (VW2021+)
 //!           each field at its value offset:
 //!             integer  i32
 //!             boolean  u8 (0/1) in a slot of 2 or 4 bytes
@@ -110,8 +111,11 @@ impl Format {
             return None;
         }
         let fixed = self.fixed_size();
-        // Pick the value block start that makes every text reference valid.
-        [self.payload + 8, self.payload + 6].into_iter().find_map(|s| self.decode_at(d, s, fixed))
+        // VW2021+: u32 format index, u16 field count, one flag byte per
+        // field, then the values. VW2018 has no flag bytes. Pick the start
+        // that makes every text reference valid.
+        let n = self.fields.len();
+        [self.payload + 6 + n, self.payload + 6].into_iter().find_map(|s| self.decode_at(d, s, fixed))
     }
 
     fn decode_at(&self, d: &[u8], s: usize, fixed: usize) -> Option<Vec<(String, Value)>> {
@@ -239,11 +243,12 @@ mod tests {
         assert_eq!(fmt.payload, p);
         assert_eq!(fmt.fields[2].name, "prm0_value");
 
-        // Record: fmt index, 4 bytes, value block at P+8, then string pool.
+        // Record: fmt index, field count, 3 flag bytes, value block at P+9, then string pool.
         let mut r = vec![0u8; p];
         r[0x19] = RECORD_TYPE;
         r.extend(10u32.to_le_bytes());
-        r.extend([0u8; 4]);
+        r.extend(3u16.to_le_bytes());
+        r.extend([1u8; 3]);
         let name: Vec<u8> = "IsExternal".encode_utf16().flat_map(u16::to_le_bytes).collect();
         let val: Vec<u8> = "1".encode_utf16().flat_map(u16::to_le_bytes).collect();
         r.extend((name.len() as u32).to_le_bytes());

@@ -104,8 +104,18 @@ Ver `crates/vwx-binary/src/recordfmt.rs`. Resumen:
 `prmN_value`) guardan los property sets como tríos de texto. Ejemplo real: un muro
 con `IfcWallStandardCase`, su GUID y `Pset_WallCommon.IsExternal = 1`.
 
-Algunos formatos de parámetros de plug-ins llevan datos extra después de los
-campos y aún no se decodifican (alrededor del 15 % en archivos VW2026).
+Corrección: en VW2021+ el bloque de valores no empieza en P+8 sino en **P+6+N**:
+tras el índice del formato hay un `u16` con el número de campos N y un byte de
+bandera por campo. El P+8 de antes solo funcionaba con formatos de 2 campos (los
+`NNA_TIfc*`), así que muchos registros (parámetros de plug-ins, Spotlight) no se
+leían. En VW2018 no hay bytes de bandera (P+6).
+
+Parámetros de plug-ins: los formatos de parámetros de plug-ins (y de herramientas y
+shaders) cuelgan de la lista de un registro de tipo 57; los formatos normales y los
+del Data Manager cuelgan de otras listas (tipos 76 y 92). El registro de un objeto
+cuyo formato está en esa lista es su registro de parámetros: el modelo lo pone en
+`plugin_name` y `parameters` (una puerta de VW2018 trae 327 parámetros). Corpus:
+8364/8528 objetos plug-in con nombre y parámetros.
 
 ### 1.6 Jerarquía
 
@@ -281,6 +291,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
 | 2026-11-28 | (ninguno aún) | Investigación pública: no existe especificación ni parser abierto. Solo la firma en el offset 14. |
+| 2026-11-28 | 67 públicos de GitHub | Inicio del bloque de valores de registros corregido (P+6+N); parámetros y nombre de los plug-ins (8364/8528). |
 | 2026-11-28 | 67 públicos de GitHub | Losas: perfil, espesor y cota inferior absoluta (121/121). |
 | 2026-11-28 | 67 públicos de GitHub | Elevación, altura de muro y escala de capas (VW2019+). |
 | 2026-11-28 | 67 públicos de GitHub | Matrices de símbolos, barridos, sólidos; instancias de símbolo enlazadas a su definición (969/969). |

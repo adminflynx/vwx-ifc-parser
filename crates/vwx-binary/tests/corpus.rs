@@ -215,3 +215,23 @@ fn symbol_instances_resolve_and_carry_a_frame() {
     eprintln!("symbol instances: {n}, resolved {resolved}, with transform {framed}");
     assert!(resolved * 100 >= n * 95 && framed * 100 >= n * 95, "{resolved}/{framed}/{n}");
 }
+
+#[test]
+fn plugin_objects_get_their_name_and_parameters() {
+    let (mut n, mut named) = (0, 0);
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(h) = Header::parse(&bytes) else { continue };
+        if h.app_version.0 < 23 {
+            continue;
+        }
+        let c = vwx_binary::Container::parse(&bytes).unwrap();
+        let doc = vwx_binary::document::build(&c, None).unwrap();
+        for o in doc.objects.iter().filter(|o| o.type_code == 86) {
+            n += 1;
+            named += usize::from(o.plugin_name.is_some() && !o.parameters.is_empty());
+        }
+    }
+    eprintln!("plug-in objects with name and parameters: {named}/{n}");
+    assert!(named * 10 >= n * 8, "{named}/{n}");
+}

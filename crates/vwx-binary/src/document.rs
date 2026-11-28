@@ -18,7 +18,7 @@ use vwx_model::{
 /// Adds a decoded record to an object. Data Manager records become IFC data:
 /// `NNA_Pset_*` (and other `NNA_*` records with `prmN_*` fields) are property
 /// sets, `NNA_Ifc<Entity>` / `NNA_TIfc<Entity>` give the IFC entity.
-fn attach_record(obj: &mut Object, format: &str, values: Vec<(String, Value)>) {
+fn attach_record(obj: &mut Object, format: &str, plugin_parameters: bool, values: Vec<(String, Value)>) {
     if let Some(rest) = format.strip_prefix("NNA_") {
         let entity = rest.strip_prefix('T').filter(|e| e.starts_with("Ifc")).or(rest.strip_prefix("Ifc").map(|_| rest));
         let has_params = values.iter().any(|(n, _)| n.starts_with("prm"));
@@ -53,8 +53,16 @@ fn attach_record(obj: &mut Object, format: &str, values: Vec<(String, Value)>) {
             return;
         }
     }
+    // A plug-in object's parameter record is named after the plug-in
+    // ("Slab", "Door", "Lighting Pipe", ...).
+    if plugin_parameters && obj.plugin_name.is_none() {
+        obj.plugin_name = Some(format.to_string());
+        obj.parameters = values.into_iter().collect();
+        return;
+    }
     obj.records.push(Record { format: format.to_string(), values: values.into_iter().collect() });
 }
+
 
 /// Layer elevation, default wall height and scale (VW2019+ only: f64 at
 /// 0x20E, 0x216 and 0x28A). Confirmed on a file whose first-floor layers
@@ -79,6 +87,9 @@ fn symbol_ref(r: &RawRecord<'_>, rev: u32) -> Option<u32> {
     let at = if rev >= crate::geometry::REVISION_2019 { 0x8E } else { 0x82 };
     r.data.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
 }
+
+/// Record type that owns the list of plug-in parameter formats.
+const PLUGIN_FORMAT_LIST: u8 = 57;
 
 /// End-of-list marker records: type 0, length 0x58.
 fn is_end_marker(r: &RawRecord<'_>) -> bool {
@@ -180,6 +191,15 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
     let format_payload = formats.values().next().map(|f| f.payload);
 
     let parent = parents(&recs);
+    // Plug-in parameter formats (and those of tools and shaders) are kept in
+    // the list owned by a type-57 record; ordinary and Data Manager formats
+    // live elsewhere.
+    let plugin_formats: std::collections::BTreeSet<u32> = recs
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| r.type_code == crate::recordfmt::RECORD_FORMAT_TYPE && parent[*i].is_some_and(|p| recs[p].type_code == PLUGIN_FORMAT_LIST))
+        .map(|(_, r)| name_index(r))
+        .collect();
     // Index of the Object created for each record, and layer name per record.
     let mut object_of: Vec<Option<usize>> = vec![None; recs.len()];
     let mut layer_of: Vec<Option<String>> = vec![None; recs.len()];
@@ -234,7 +254,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                     doc.record_formats.push(RecordFormat {
                         name: name.to_string(),
                         fields,
-                        is_plugin_parameters: false,
+                        is_plugin_parameters: plugin_formats.contains(&name_index(r)),
                     });
                 }
             }
@@ -245,7 +265,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                 let Some(idx) = r.data.get(p..p + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap())) else { continue };
                 let (Some(fmt), Some(fmt_name)) = (formats.get(&idx), names.get(idx)) else { continue };
                 let Some(values) = fmt.values(r) else { continue };
-                attach_record(obj, fmt_name, values);
+                attach_record(obj, fmt_name, plugin_formats.contains(&idx), values);
             }
             t if is_model_object(t) => {
                 let parent_obj = model_ancestor(i, &object_of).map(|p| doc.objects[p].id.clone());
