@@ -13,6 +13,7 @@ pub mod header;
 pub mod hexdump;
 pub mod names;
 pub mod record;
+pub mod recordfmt;
 pub mod scan;
 
 pub use container::{BodyEncoding, Container, ContainerError};

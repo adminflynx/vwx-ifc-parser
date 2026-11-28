@@ -1,0 +1,260 @@
+//! Record formats (object type 47) and record instances (type 48).
+//!
+//! Record format payload, starting at the payload offset `P` (0x48 in
+//! VW2018 files, 0x50 in VW2021+; found by the exact-size rule below):
+//!
+//! ```text
+//! P+0x00  u32 field count N
+//! P+0x04  u32 timestamp or zero
+//! P+0x10  N x 136-byte fields:
+//!           u16 field type (1 integer, 2 boolean, 3 real, 4 text, 7 coordinate...)
+//!           u16 value offset inside the record value block
+//!           u16 unknown, u16 unit hint (5 on coordinates)
+//!           UTF-16LE name, 64 units, NUL terminated
+//! ```
+//!
+//! The record length is exactly `P + 0x10 + N * 136`.
+//!
+//! Record instance payload:
+//!
+//! ```text
+//! P+0x00  u32 index of the record format (same index as the name table)
+//! S       value block, S = P+6 (VW2018) or P+8 (VW2021+)
+//!           each field at its value offset:
+//!             integer  i32
+//!             boolean  u8 (0/1) in a slot of 2 or 4 bytes
+//!             real     f64 (+2 bytes)
+//!             text     u32 byte length, u32 offset from S of a UTF-16LE string
+//! ```
+//!
+//! IFC data from the Data Manager is stored with this same mechanism:
+//! formats named `NNA_Pset_*` hold property sets as `prmN_name`,
+//! `prmN_type`, `prmN_value` text triples, and `NNA_Ifc*` / `NNA_TIfc*`
+//! formats tag the IFC entity.
+
+use crate::record::RawRecord;
+use vwx_model::{FieldDef, FieldType, Value};
+
+pub const RECORD_FORMAT_TYPE: u8 = 47;
+pub const RECORD_TYPE: u8 = 48;
+const FIELD_SIZE: usize = 136;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    pub name: String,
+    pub type_code: u16,
+    pub value_offset: u16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Format {
+    /// Index used by records and the name table.
+    pub index: u32,
+    /// Payload offset `P` detected for this record.
+    pub payload: usize,
+    pub fields: Vec<Field>,
+}
+
+fn u16_at(d: &[u8], o: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(d.get(o..o + 2)?.try_into().ok()?))
+}
+
+fn u32_at(d: &[u8], o: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?))
+}
+
+fn utf16_until_nul(d: &[u8]) -> String {
+    let units: Vec<u16> = d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+    String::from_utf16_lossy(&units)
+}
+
+impl Format {
+    pub fn parse(rec: &RawRecord<'_>) -> Option<Self> {
+        if rec.type_code != RECORD_FORMAT_TYPE {
+            return None;
+        }
+        let d = rec.data;
+        let payload = (0x30..0x70).find(|&p| {
+            u32_at(d, p).is_some_and(|n| n > 0 && n < 10_000 && p + 0x10 + n as usize * FIELD_SIZE == d.len())
+        })?;
+        let count = u32_at(d, payload)? as usize;
+        let fields = (0..count)
+            .map(|i| {
+                let k = payload + 0x10 + i * FIELD_SIZE;
+                Field {
+                    type_code: u16_at(d, k).unwrap_or(0),
+                    value_offset: u16_at(d, k + 2).unwrap_or(0),
+                    name: utf16_until_nul(&d[k + 8..k + FIELD_SIZE]),
+                }
+            })
+            .collect();
+        Some(Format { index: u32_at(d, 0x1A)?, payload, fields })
+    }
+
+    pub fn field_defs(&self) -> Vec<FieldDef> {
+        self.fields
+            .iter()
+            .map(|f| FieldDef { name: f.name.clone(), field_type: FieldType::from_code(f.type_code), default: None })
+            .collect()
+    }
+
+    /// Size of the fixed part of the value block.
+    fn fixed_size(&self) -> usize {
+        self.fields.iter().map(|f| f.value_offset as usize + slot_size(f.type_code)).max().unwrap_or(0)
+    }
+
+    /// Decodes a record instance of this format. Returns `(field name, value)`.
+    pub fn values(&self, rec: &RawRecord<'_>) -> Option<Vec<(String, Value)>> {
+        let d = rec.data;
+        if rec.type_code != RECORD_TYPE || u32_at(d, self.payload)? != self.index {
+            return None;
+        }
+        let fixed = self.fixed_size();
+        // Pick the value block start that makes every text reference valid.
+        [self.payload + 8, self.payload + 6].into_iter().find_map(|s| self.decode_at(d, s, fixed))
+    }
+
+    fn decode_at(&self, d: &[u8], s: usize, fixed: usize) -> Option<Vec<(String, Value)>> {
+        if s + fixed > d.len() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(self.fields.len());
+        let mut saw_text = false;
+        for f in &self.fields {
+            let o = s + f.value_offset as usize;
+            let v = match FieldType::from_code(f.type_code) {
+                FieldType::Text | FieldType::PopupMenu | FieldType::RadioButton | FieldType::StaticText
+                | FieldType::ClassPopup | FieldType::LayerPopup | FieldType::Class | FieldType::Material
+                | FieldType::Symbol | FieldType::Texture | FieldType::Fill => {
+                    let len = u32_at(d, o)? as usize;
+                    let off = u32_at(d, o + 4)? as usize;
+                    if off < fixed || !len.is_multiple_of(2) || s + off + len > d.len() {
+                        return None;
+                    }
+                    saw_text = true;
+                    let units: Vec<u16> = d[s + off..s + off + len].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                    Value::Text(String::from_utf16_lossy(&units))
+                }
+                FieldType::Boolean => Value::Bool(*d.get(o)? != 0),
+                FieldType::Integer => Value::Int(i32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?) as i64),
+                FieldType::Real | FieldType::CoordDisp | FieldType::CoordLocX | FieldType::CoordLocY
+                | FieldType::Angle | FieldType::Area | FieldType::Volume => {
+                    let x = f64::from_le_bytes(d.get(o..o + 8)?.try_into().ok()?);
+                    if !x.is_finite() {
+                        return None;
+                    }
+                    Value::Real(x)
+                }
+                _ => continue,
+            };
+            out.push((f.name.clone(), v));
+        }
+        // Without text fields both candidates "work"; prefer the first only
+        // when the block fits the record exactly or text confirmed it.
+        (saw_text || s + fixed <= d.len()).then_some(out)
+    }
+}
+
+/// Bytes used by one value slot, by field type.
+fn slot_size(type_code: u16) -> usize {
+    match FieldType::from_code(type_code) {
+        FieldType::Integer => 4,
+        FieldType::Boolean => 2,
+        FieldType::Real | FieldType::CoordDisp | FieldType::CoordLocX | FieldType::CoordLocY | FieldType::Angle | FieldType::Area | FieldType::Volume => 10,
+        _ => 8,
+    }
+}
+
+/// Splits `NNA_Pset_*` style records into (property name, value) pairs using
+/// the `prmN_name` / `prmN_value` convention. Empty names are skipped.
+pub fn pset_properties(values: &[(String, Value)]) -> Vec<(String, Value)> {
+    let get = |k: &str| values.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+    let mut out = Vec::new();
+    for i in 0.. {
+        let (Some(Value::Text(name)), value) = (get(&format!("prm{i}_name")), get(&format!("prm{i}_value"))) else {
+            if get(&format!("prm{i}_name")).is_none() {
+                break;
+            }
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let value = match value {
+            Some(Value::Text(t)) => parse_ifc_text(t),
+            Some(v) => v.clone(),
+            None => Value::Text(String::new()),
+        };
+        out.push((name.clone(), value));
+    }
+    out
+}
+
+/// IFC property values are stored as text; turn obvious numbers back into numbers.
+fn parse_ifc_text(t: &str) -> Value {
+    if let Ok(i) = t.parse::<i64>() {
+        return Value::Int(i);
+    }
+    if let Ok(x) = t.parse::<f64>() {
+        return Value::Real(x);
+    }
+    match t {
+        "TRUE" | "True" | "true" => Value::Bool(true),
+        "FALSE" | "False" | "false" => Value::Bool(false),
+        _ => Value::Text(t.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(type_code: u16, off: u16, name: &str) -> Vec<u8> {
+        let mut f = vec![0u8; FIELD_SIZE];
+        f[0..2].copy_from_slice(&type_code.to_le_bytes());
+        f[2..4].copy_from_slice(&off.to_le_bytes());
+        for (i, u) in name.encode_utf16().enumerate() {
+            f[8 + 2 * i..10 + 2 * i].copy_from_slice(&u.to_le_bytes());
+        }
+        f
+    }
+
+    fn rec(type_code: u8, data: &[u8]) -> RawRecord<'_> {
+        RawRecord { offset: 0, len: data.len(), type_code, index: data[0x1A], flags: 0, data }
+    }
+
+    #[test]
+    fn parses_format_and_record() {
+        let p = 0x50;
+        let mut f = vec![0u8; p];
+        f[0x19] = RECORD_FORMAT_TYPE;
+        f[0x1A] = 10;
+        f.extend(3u32.to_le_bytes());
+        f.extend([0u8; 12]);
+        f.extend(field(4, 0, "prm0_name"));
+        f.extend(field(1, 8, "prm0_type"));
+        f.extend(field(4, 12, "prm0_value"));
+        let fr = rec(RECORD_FORMAT_TYPE, &f);
+        let fmt = Format::parse(&fr).unwrap();
+        assert_eq!(fmt.payload, p);
+        assert_eq!(fmt.fields[2].name, "prm0_value");
+
+        // Record: fmt index, 4 bytes, value block at P+8, then string pool.
+        let mut r = vec![0u8; p];
+        r[0x19] = RECORD_TYPE;
+        r.extend(10u32.to_le_bytes());
+        r.extend([0u8; 4]);
+        let name: Vec<u8> = "IsExternal".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let val: Vec<u8> = "1".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        r.extend((name.len() as u32).to_le_bytes());
+        r.extend(20u32.to_le_bytes());
+        r.extend(3u32.to_le_bytes());
+        r.extend((val.len() as u32).to_le_bytes());
+        r.extend((20 + name.len() as u32).to_le_bytes());
+        r.extend(&name);
+        r.extend(&val);
+        let vals = fmt.values(&rec(RECORD_TYPE, &r)).unwrap();
+        assert_eq!(vals[0], ("prm0_name".into(), Value::Text("IsExternal".into())));
+        assert_eq!(pset_properties(&vals), vec![("IsExternal".into(), Value::Int(1))]);
+    }
+}

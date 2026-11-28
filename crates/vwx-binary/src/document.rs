@@ -8,7 +8,53 @@
 use crate::container::Container;
 use crate::names::NameTable;
 use crate::record::{records, RawRecord, RecordError};
-use vwx_model::{Class, Document, Layer, LayerKind, Object, ObjectType, RecordFormat, SourceInfo, SCHEMA_VERSION};
+use crate::recordfmt::{pset_properties, Format};
+use std::collections::BTreeMap;
+use vwx_model::{
+    Class, Document, IfcData, Layer, LayerKind, Object, ObjectType, PropertySet, Record, RecordFormat, SourceInfo, Value,
+    SCHEMA_VERSION,
+};
+
+/// Adds a decoded record to an object. Data Manager records become IFC data:
+/// `NNA_Pset_*` (and other `NNA_*` records with `prmN_*` fields) are property
+/// sets, `NNA_Ifc<Entity>` / `NNA_TIfc<Entity>` give the IFC entity.
+fn attach_record(obj: &mut Object, format: &str, values: Vec<(String, Value)>) {
+    if let Some(rest) = format.strip_prefix("NNA_") {
+        let entity = rest.strip_prefix('T').filter(|e| e.starts_with("Ifc")).or(rest.strip_prefix("Ifc").map(|_| rest));
+        let has_params = values.iter().any(|(n, _)| n.starts_with("prm"));
+        if let Some(entity) = entity.filter(|e| e.starts_with("Ifc")) {
+            let ifc = obj.ifc.get_or_insert_with(|| IfcData {
+                entity: entity.to_string(),
+                predefined_type: None,
+                global_id: None,
+                property_sets: Vec::new(),
+            });
+            if let Some((_, Value::Text(guid))) = values.iter().find(|(n, _)| n == "IFC_UUID") {
+                if !guid.is_empty() {
+                    ifc.global_id = Some(guid.clone());
+                }
+            }
+            if has_params {
+                let props = pset_properties(&values);
+                if !props.is_empty() {
+                    ifc.property_sets.push(PropertySet { name: format!("{entity} attributes"), properties: props.into_iter().collect() });
+                }
+            }
+            return;
+        }
+        if has_params {
+            let ifc = obj.ifc.get_or_insert_with(|| IfcData {
+                entity: String::new(),
+                predefined_type: None,
+                global_id: None,
+                property_sets: Vec::new(),
+            });
+            ifc.property_sets.push(PropertySet { name: rest.to_string(), properties: pset_properties(&values).into_iter().collect() });
+            return;
+        }
+    }
+    obj.records.push(Record { format: format.to_string(), values: values.into_iter().collect() });
+}
 
 /// End-of-list marker records: type 0, length 0x58.
 fn is_end_marker(r: &RawRecord<'_>) -> bool {
@@ -54,6 +100,26 @@ pub fn trailing_name(r: &RawRecord<'_>) -> Option<String> {
 
 const RECORD_NAME_MIN: usize = 0x30;
 
+/// Parent of each record (index into `recs`), rebuilt from owner references.
+///
+/// Every record names its container list at 0x26. The first time a list
+/// value appears, the list belongs to the record just before it in the
+/// stream; later records with the same value are siblings in that list.
+pub fn parents(recs: &[RawRecord<'_>]) -> Vec<Option<usize>> {
+    let mut list_owner: BTreeMap<u64, Option<usize>> = BTreeMap::new();
+    let mut out = Vec::with_capacity(recs.len());
+    let mut prev: Option<usize> = None;
+    for (i, r) in recs.iter().enumerate() {
+        let o = owner_ref(r);
+        let parent = *list_owner.entry(o).or_insert(prev);
+        out.push(parent);
+        if !is_end_marker(r) {
+            prev = Some(i);
+        }
+    }
+    out
+}
+
 pub fn build(container: &Container, file_name: Option<String>) -> Result<Document, RecordError> {
     let recs = records(&container.body)?;
     let names = NameTable::from_records(&recs);
@@ -79,15 +145,34 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
 
     let name_of = |r: &RawRecord<'_>| names.get(name_index(r)).map(str::to_string).or_else(|| trailing_name(r));
 
-    let mut current_layer: Option<String> = None;
-    for r in &recs {
+    // Record formats first: records can appear before their format.
+    let formats: BTreeMap<u32, Format> =
+        recs.iter().filter_map(Format::parse).map(|f| (f.index, f)).collect();
+    let format_payload = formats.values().next().map(|f| f.payload);
+
+    let parent = parents(&recs);
+    // Index of the Object created for each record, and layer name per record.
+    let mut object_of: Vec<Option<usize>> = vec![None; recs.len()];
+    let mut layer_of: Vec<Option<String>> = vec![None; recs.len()];
+    let model_ancestor = |i: usize, object_of: &Vec<Option<usize>>| {
+        let mut cur = parent[i];
+        while let Some(p) = cur {
+            if object_of[p].is_some() {
+                return object_of[p];
+            }
+            cur = parent[p];
+        }
+        None
+    };
+    for (i, r) in recs.iter().enumerate() {
         if is_end_marker(r) {
             continue;
         }
+        layer_of[i] = parent[i].and_then(|p| layer_of[p].clone());
         match ObjectType::from_code(r.type_code as u16) {
             ObjectType::Layer => {
                 let name = name_of(r).unwrap_or_else(|| format!("Layer {}", name_index(r)));
-                current_layer = Some(name.clone());
+                layer_of[i] = Some(name.clone());
                 doc.layers.push(Layer {
                     name,
                     kind: LayerKind::Design,
@@ -105,21 +190,33 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
             }
             ObjectType::RecordFormat => {
                 if let Some(name) = names.get(name_index(r)) {
+                    let fields = formats.get(&name_index(r)).map(Format::field_defs).unwrap_or_default();
                     doc.record_formats.push(RecordFormat {
                         name: name.to_string(),
-                        fields: Vec::new(),
+                        fields,
                         is_plugin_parameters: false,
                     });
                 }
             }
+            ObjectType::Record => {
+                // A record belongs to its closest model-object ancestor.
+                let Some(oi) = model_ancestor(i, &object_of) else { continue };
+                let (Some(p), Some(obj)) = (format_payload, doc.objects.get_mut(oi)) else { continue };
+                let Some(idx) = r.data.get(p..p + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap())) else { continue };
+                let (Some(fmt), Some(fmt_name)) = (formats.get(&idx), names.get(idx)) else { continue };
+                let Some(values) = fmt.values(r) else { continue };
+                attach_record(obj, fmt_name, values);
+            }
             t if is_model_object(t) => {
+                let parent_obj = model_ancestor(i, &object_of).map(|p| doc.objects[p].id.clone());
+                object_of[i] = Some(doc.objects.len());
                 doc.objects.push(Object {
                     id: format!("rec{:08x}", r.offset),
                     type_code: r.type_code as u16,
                     name: names.get(name_index(r)).map(str::to_string),
-                    layer: current_layer.clone(),
+                    layer: layer_of[i].clone(),
                     class: None,
-                    parent: None,
+                    parent: parent_obj,
                     plugin_name: None,
                     parameters: Default::default(),
                     records: Vec::new(),

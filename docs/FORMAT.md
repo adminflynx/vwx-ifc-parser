@@ -81,12 +81,38 @@ que cada registro guarda en 0x1A (u32).
 Las capas sin entrada en la tabla llevan su nombre al final de su propio registro:
 `u32 bytes, nombre UTF-16LE, relleno de ceros`.
 
-### 1.5 Jerarquía
+### 1.5 Formatos de registro (47) y registros (48)
+
+Ver `crates/vwx-binary/src/recordfmt.rs`. Resumen:
+
+* Formato: en el offset de carga `P` (0x48 en VW2018, 0x50 en VW2021+) hay
+  `u32 N`; los campos empiezan en `P+0x10`, 136 bytes cada uno:
+  `u16 tipo, u16 offset del valor, u16, u16, nombre UTF-16LE de 64 unidades`.
+  El registro mide exactamente `P + 0x10 + N×136`.
+* Tipos de campo vistos: 1 entero, 2 booleano, 3 real (10 bytes), 4 texto (8 bytes),
+  7 coordenada (10 bytes).
+* Registro: `u32 índice del formato` en `P`; bloque de valores en `P+6` (VW2018)
+  o `P+8` (VW2021+); cada campo en su offset; los textos son
+  `u32 longitud en bytes, u32 offset desde el inicio del bloque` hacia una zona de
+  cadenas UTF-16LE al final del registro.
+
+**IFC**: los datos del Data Manager usan este mismo mecanismo. Los formatos
+`NNA_TIfc<Entidad>` / `NNA_Ifc<Entidad>` marcan la entidad IFC y guardan el
+`IFC_UUID`; los `NNA_Pset_*` (y otros `NNA_*` con campos `prmN_name`, `prmN_type`,
+`prmN_value`) guardan los property sets como tríos de texto. Ejemplo real: un muro
+con `IfcWallStandardCase`, su GUID y `Pset_WallCommon.IsExternal = 1`.
+
+Algunos formatos de parámetros de plug-ins llevan datos extra después de los
+campos y aún no se decodifican (alrededor del 15 % en archivos VW2026).
+
+### 1.6 Jerarquía
 
 Cada registro guarda en 0x26 (u64) una referencia a su contenedor (son direcciones
 de memoria de cuando se guardó el archivo). Los hijos de un objeto aparecen justo
 después de él con su propia referencia de contenedor, y la lista se cierra con un
-registro de tipo 0 y longitud 0x58 que repite esa referencia.
+registro de tipo 0 y longitud 0x58 que repite esa referencia. Así se reconstruye
+el árbol: capa → objetos → registros adjuntos (`document::parents`). Las puertas
+aparecen como hijos del muro que las contiene.
 
 ## 2. Modelo de datos conocido (por el SDK, no por el binario)
 
@@ -126,7 +152,8 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
    (`vwx find --text`)
 7. Codificación de coordenadas: dibujar valores reconocibles (1234.5 mm) y buscarlos
    con `vwx find --number`.
-8. Codificación de registros y property sets IFC (el XML `CustomPSetsData` está en un bloque `TSPC`).
+8. ~~Registros y property sets IFC~~ (resuelto; falta el XML `CustomPSetsData` del bloque `TSPC`
+   y el significado de `prmN_type`).
 9. Geometría de objetos paramétricos (muros, losas, plug-ins): ¿se guarda la geometría
    resultante o solo los parámetros?
 
@@ -135,5 +162,6 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
 | 2026-11-28 | (ninguno aún) | Investigación pública: no existe especificación ni parser abierto. Solo la firma en el offset 14. |
+| 2026-11-28 | 67 públicos de GitHub | Formatos de registro, valores, IFC (`NNA_*`) y árbol por referencias de contenedor. |
 | 2026-11-28 | 67 públicos de GitHub | Tabla de nombres (tipo 55) y nombres de capa al final del registro. |
 | 2026-11-28 | 67 públicos de GitHub | Cabecera big-endian decodificada; tamaño del prefijo = revisión de formato; cuerpo Snappy en trozos desde VW2021; registros con longitud y tipo `GetTypeN` en 0x19. |

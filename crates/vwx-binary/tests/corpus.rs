@@ -84,3 +84,29 @@ fn vw2018_and_later_expose_layer_and_class_names() {
     }
     eprintln!("named {checked} sample documents");
 }
+
+#[test]
+fn record_formats_decode_fields_and_ifc_data_is_found() {
+    let mut formats = 0;
+    let mut with_fields = 0;
+    let mut ifc_objects = 0;
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(h) = Header::parse(&bytes) else { continue };
+        if h.app_version.0 < 23 {
+            continue;
+        }
+        let c = vwx_binary::Container::parse(&bytes).unwrap();
+        let doc = vwx_binary::document::build(&c, None).unwrap();
+        formats += doc.record_formats.len();
+        with_fields += doc.record_formats.iter().filter(|r| !r.fields.is_empty()).count();
+        ifc_objects += doc.objects.iter().filter(|o| o.ifc.is_some()).count();
+    }
+    eprintln!("record formats with fields: {with_fields}/{formats}; objects with IFC data: {ifc_objects}");
+    if formats > 0 {
+        // Some plug-in parameter formats carry extra data after the fields
+        // and are not decoded yet; the rest must be.
+        assert!(with_fields * 10 >= formats * 8, "{with_fields}/{formats}");
+        assert!(ifc_objects > 0);
+    }
+}
