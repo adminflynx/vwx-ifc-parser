@@ -1,0 +1,349 @@
+//! Neutral data model of a Vectorworks document.
+//!
+//! This is the target of the reverse-engineered binary reader (`vwx-binary`):
+//! everything we decode from a `.vwx` ends up in a [`Document`], which the IFC
+//! writer consumes. It can also be saved and loaded as JSON, which is handy for
+//! snapshot tests and for feeding other tools.
+//!
+//! Conventions:
+//! * All lengths are in **millimetres** (Vectorworks' internal `WorldCoord` unit).
+//! * Angles are in **degrees**.
+//! * Every object has a stable `id` (the Vectorworks object UUID when available).
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+mod object_type;
+mod field_type;
+
+pub use field_type::FieldType;
+pub use object_type::ObjectType;
+
+/// Version of the JSON dump layout. Bump when the shape changes.
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Document {
+    pub schema_version: u32,
+    pub source: SourceInfo,
+    #[serde(default)]
+    pub stories: Vec<Story>,
+    #[serde(default)]
+    pub layers: Vec<Layer>,
+    #[serde(default)]
+    pub classes: Vec<Class>,
+    #[serde(default)]
+    pub record_formats: Vec<RecordFormat>,
+    #[serde(default)]
+    pub symbol_definitions: Vec<SymbolDefinition>,
+    #[serde(default)]
+    pub materials: Vec<Material>,
+    #[serde(default)]
+    pub objects: Vec<Object>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct SourceInfo {
+    /// File name of the original `.vwx`.
+    pub file_name: Option<String>,
+    /// Application version string, e.g. "2025 SP2".
+    pub vectorworks_version: Option<String>,
+    /// Name of the document unit shown to the user, e.g. "mm" or "m".
+    pub display_unit: Option<String>,
+    /// Tool and version that produced this document, e.g. "vwx-binary 0.1.0".
+    pub producer: Option<String>,
+    /// Geo-referencing, when the document has it.
+    pub georeference: Option<Georeference>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Georeference {
+    pub epsg: Option<u32>,
+    pub origin_x: f64,
+    pub origin_y: f64,
+    pub origin_z: f64,
+    pub true_north_deg: f64,
+}
+
+/// A building story (maps to `IfcBuildingStorey`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Story {
+    pub name: String,
+    pub elevation: f64,
+    #[serde(default)]
+    pub suffix: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerKind {
+    Design,
+    Sheet,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Layer {
+    pub name: String,
+    pub kind: LayerKind,
+    /// Story this layer belongs to, by name.
+    #[serde(default)]
+    pub story: Option<String>,
+    /// Layer elevation (Z of its ground plane).
+    #[serde(default)]
+    pub elevation: f64,
+    /// Default wall height of the layer.
+    #[serde(default)]
+    pub wall_height: f64,
+    /// Drawing scale denominator, e.g. 50.0 for 1:50.
+    #[serde(default)]
+    pub scale: Option<f64>,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Class {
+    /// Full class name; Vectorworks uses `-` as the hierarchy separator.
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+}
+
+impl Class {
+    /// Class hierarchy segments, e.g. `"Muros-Exteriores"` -> `["Muros", "Exteriores"]`.
+    pub fn segments(&self) -> impl Iterator<Item = &str> {
+        self.name.split('-')
+    }
+}
+
+/// A record format (Vectorworks "Record Definition", object type 47).
+/// IFC property sets and plug-in parameter records use the same mechanism.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RecordFormat {
+    pub name: String,
+    #[serde(default)]
+    pub fields: Vec<FieldDef>,
+    /// True for the hidden parameter record of a plug-in object.
+    #[serde(default)]
+    pub is_plugin_parameters: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FieldDef {
+    pub name: String,
+    pub field_type: FieldType,
+    #[serde(default)]
+    pub default: Option<Value>,
+}
+
+/// A value stored in a record field or an IFC property.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum Value {
+    Bool(bool),
+    Int(i64),
+    Real(f64),
+    Text(String),
+}
+
+/// A record instance attached to an object (object type 48).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Record {
+    pub format: String,
+    #[serde(default)]
+    pub values: BTreeMap<String, Value>,
+}
+
+/// IFC data attached to an object through the Vectorworks Data Manager.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct IfcData {
+    /// IFC entity, e.g. "IfcWall".
+    pub entity: String,
+    #[serde(default)]
+    pub predefined_type: Option<String>,
+    #[serde(default)]
+    pub global_id: Option<String>,
+    #[serde(default)]
+    pub property_sets: Vec<PropertySet>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PropertySet {
+    pub name: String,
+    #[serde(default)]
+    pub properties: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SymbolDefinition {
+    pub name: String,
+    /// Ids of the objects inside the definition.
+    #[serde(default)]
+    pub children: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Material {
+    pub name: String,
+    #[serde(default)]
+    pub records: Vec<Record>,
+}
+
+/// Any drawable or container object.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Object {
+    pub id: String,
+    /// Raw Vectorworks object type number (`GetTypeN`).
+    pub type_code: u16,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub layer: Option<String>,
+    #[serde(default)]
+    pub class: Option<String>,
+    /// Parent object id (group, symbol definition, plug-in container...).
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// Plug-in object name, e.g. "Door", "Window", "Slab".
+    #[serde(default)]
+    pub plugin_name: Option<String>,
+    /// Parameters of a plug-in object (its hidden parameter record).
+    #[serde(default)]
+    pub parameters: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub records: Vec<Record>,
+    #[serde(default)]
+    pub ifc: Option<IfcData>,
+    /// Symbol definition name, for symbol instances (type 15).
+    #[serde(default)]
+    pub symbol: Option<String>,
+    #[serde(default)]
+    pub transform: Option<Transform>,
+    #[serde(default)]
+    pub geometry: Vec<Geometry>,
+}
+
+impl Object {
+    pub fn object_type(&self) -> ObjectType {
+        ObjectType::from_code(self.type_code)
+    }
+}
+
+/// Row-major 3x4 affine matrix: rotation (3x3) plus translation (mm).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct Transform {
+    pub matrix: [[f64; 4]; 3],
+}
+
+impl Transform {
+    pub const IDENTITY: Transform = Transform {
+        matrix: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
+    };
+
+    pub fn apply(&self, p: [f64; 3]) -> [f64; 3] {
+        let m = &self.matrix;
+        [
+            m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2] + m[0][3],
+            m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2] + m[1][3],
+            m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2] + m[2][3],
+        ]
+    }
+}
+
+/// Geometry representations. An object can carry several (e.g. a 2D plan
+/// symbol and a 3D body). `Mesh` is the universal fallback for IFC
+/// (`IfcTriangulatedFaceSet` / `IfcPolygonalFaceSet`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Geometry {
+    Line { start: [f64; 3], end: [f64; 3] },
+    Polyline { points: Vec<[f64; 3]>, closed: bool },
+    Arc { center: [f64; 3], radius: f64, start_deg: f64, sweep_deg: f64 },
+    Extrusion { profile: Vec<[f64; 2]>, #[serde(default)] holes: Vec<Vec<[f64; 2]>>, depth: f64 },
+    Mesh { vertices: Vec<[f64; 3]>, faces: Vec<Vec<u32>> },
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ModelError {
+    #[error("invalid JSON dump: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("unsupported schema_version {found}, expected {expected}")]
+    SchemaVersion { found: u32, expected: u32 },
+}
+
+impl Document {
+    pub fn from_json(text: &str) -> Result<Self, ModelError> {
+        let doc: Document = serde_json::from_str(text)?;
+        if doc.schema_version != SCHEMA_VERSION {
+            return Err(ModelError::SchemaVersion { found: doc.schema_version, expected: SCHEMA_VERSION });
+        }
+        Ok(doc)
+    }
+
+    pub fn to_json_pretty(&self) -> String {
+        serde_json::to_string_pretty(self).expect("model is always serialisable")
+    }
+
+    pub fn object(&self, id: &str) -> Option<&Object> {
+        self.objects.iter().find(|o| o.id == id)
+    }
+
+    /// Objects whose layer is `layer`.
+    pub fn objects_on_layer<'a>(&'a self, layer: &'a str) -> impl Iterator<Item = &'a Object> + 'a {
+        self.objects.iter().filter(move |o| o.layer.as_deref() == Some(layer))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"{
+      "schema_version": 1,
+      "source": {"file_name": "muro.vwx", "vectorworks_version": "2025", "producer": "test"},
+      "stories": [{"name": "Piso 1", "elevation": 0.0}],
+      "layers": [{"name": "Diseño-1", "kind": "design", "story": "Piso 1", "wall_height": 2800.0}],
+      "classes": [{"name": "Muros-Exteriores"}],
+      "record_formats": [{"name": "Datos", "fields": [{"name": "Costo", "field_type": "real"}]}],
+      "objects": [{
+        "id": "A1", "type_code": 68, "layer": "Diseño-1", "class": "Muros-Exteriores",
+        "records": [{"format": "Datos", "values": {"Costo": 12.5}}],
+        "ifc": {"entity": "IfcWall", "property_sets": [{"name": "Pset_WallCommon", "properties": {"IsExternal": true}}]},
+        "geometry": [{"kind": "line", "start": [0,0,0], "end": [5000,0,0]}]
+      }]
+    }"#;
+
+    #[test]
+    fn parses_sample_dump() {
+        let doc = Document::from_json(SAMPLE).unwrap();
+        let wall = doc.object("A1").unwrap();
+        assert_eq!(wall.object_type(), ObjectType::Wall);
+        assert_eq!(wall.ifc.as_ref().unwrap().property_sets[0].properties["IsExternal"], Value::Bool(true));
+        assert_eq!(wall.records[0].values["Costo"], Value::Real(12.5));
+        assert_eq!(doc.classes[0].segments().collect::<Vec<_>>(), ["Muros", "Exteriores"]);
+        assert_eq!(doc.objects_on_layer("Diseño-1").count(), 1);
+        // Round trip
+        assert_eq!(Document::from_json(&doc.to_json_pretty()).unwrap(), doc);
+    }
+
+    #[test]
+    fn rejects_other_schema_version() {
+        let text = SAMPLE.replace("\"schema_version\": 1", "\"schema_version\": 99");
+        assert!(matches!(Document::from_json(&text), Err(ModelError::SchemaVersion { found: 99, .. })));
+    }
+
+    #[test]
+    fn transform_applies_translation() {
+        let mut t = Transform::IDENTITY;
+        t.matrix[0][3] = 10.0;
+        assert_eq!(t.apply([1.0, 2.0, 3.0]), [11.0, 2.0, 3.0]);
+    }
+}

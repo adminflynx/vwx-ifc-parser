@@ -1,0 +1,13 @@
+//! Low-level access to the `.vwx` binary format.
+//!
+//! The format is proprietary and undocumented. This crate holds what we have
+//! confirmed so far ([`header`]) and the tooling used to discover the rest
+//! ([`scan`], [`diff`], [`hexdump`]). Every structural fact added here must be
+//! backed by a test on a real sample file (see `docs/FORMAT.md`).
+
+pub mod diff;
+pub mod header;
+pub mod hexdump;
+pub mod scan;
+
+pub use header::{Header, HeaderError};

@@ -1,0 +1,11 @@
+[package]
+name = "vwx-binary"
+description = "Low-level reader and reverse-engineering helpers for the .vwx binary format"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+flate2.workspace = true
