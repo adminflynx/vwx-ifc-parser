@@ -186,8 +186,19 @@ imágenes de los ejes locales x, y, z y el origen, es decir
 
 | Tipo | VW2019+ | VW2018 |
 |---|---|---|
-| Extrusión (24) | 0xCC | 0xC0 |
+| Instancia de símbolo (15) | 0x96 | 0x8A |
+| Extrusión (24), barrido (34), sólido CSG (84) | 0xCC | 0xC0 |
 | Objeto plug-in (86) | 0xF0 | 0xE4 |
+| Sólido (95) | 0x94 | 0x88 |
+
+Las capas (31) también tienen un bloque así en 0x168 (0x15C), casi siempre la
+identidad; cuando no lo es parece la vista 3D guardada, no una transformación de la
+capa, así que no se aplica.
+
+Símbolos: la instancia (15) nombra su definición con el índice de la tabla de
+nombres en 0x8E (0x82 en VW2018); 969/969 instancias del corpus se resuelven. Los
+objetos de una definición (16) son sus hijos; el modelo los lista en
+`symbol_definitions[].children` y quedan sin capa.
 
 La matriz lleva del sistema del objeto al de su **padre**: la caja guardada de un
 objeto está en el sistema del padre. Por eso las piezas de puertas y ventanas
@@ -200,8 +211,8 @@ hijo (polígono, polilínea, rectángulo o círculo) en el plano xy local; el mo
 mete en `Geometry::Extrusion` y quita ese hijo de la lista de objetos.
 
 Corpus: 1627/1820 extrusiones encajan en su caja guardada; casi todas las demás
-tienen perfil circular (aproximado con 64 lados). Falta la matriz de otros tipos
-(grupos, símbolos, muros) y la elevación de la capa.
+tienen perfil circular (aproximado con 64 lados). Falta la elevación de la capa y
+saber si grupos y muros tienen matriz propia.
 
 ## 2. Modelo de datos conocido (por el SDK, no por el binario)
 
@@ -251,6 +262,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
 | 2026-11-28 | (ninguno aún) | Investigación pública: no existe especificación ni parser abierto. Solo la firma en el offset 14. |
+| 2026-11-28 | 67 públicos de GitHub | Matrices de símbolos, barridos, sólidos; instancias de símbolo enlazadas a su definición (969/969). |
 | 2026-11-28 | 67 públicos de GitHub | Los puntos 2D van en orden (y, x) y los ángulos desde el norte en sentido horario: la geometría 2D anterior salía reflejada. Matrices de extrusiones y plug-ins; extrusiones con perfil y profundidad. |
 | 2026-11-28 | 67 públicos de GitHub | Muros rectos: inicio, fin, espesor y altura (267/267). |
 | 2026-11-28 | 67 públicos de GitHub | Arcos, óvalos y polilíneas con vértices curvos. Algunos objetos 2D guardan puntos locales con caja global. |

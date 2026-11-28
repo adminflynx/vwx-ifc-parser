@@ -11,7 +11,7 @@ use crate::record::{records, RawRecord, RecordError};
 use crate::recordfmt::{pset_properties, Format};
 use std::collections::BTreeMap;
 use vwx_model::{
-    Class, Document, Geometry, IfcData, Layer, LayerKind, Object, ObjectType, PropertySet, Record, RecordFormat, SourceInfo, Value,
+    Class, Document, Geometry, IfcData, SymbolDefinition, Layer, LayerKind, Object, ObjectType, PropertySet, Record, RecordFormat, SourceInfo, Value,
     SCHEMA_VERSION,
 };
 
@@ -54,6 +54,16 @@ fn attach_record(obj: &mut Object, format: &str, values: Vec<(String, Value)>) {
         }
     }
     obj.records.push(Record { format: format.to_string(), values: values.into_iter().collect() });
+}
+
+/// Symbol instances (type 15) name their definition by its name-table
+/// index, u32 at 0x8E (0x82 in VW2018).
+fn symbol_ref(r: &RawRecord<'_>, rev: u32) -> Option<u32> {
+    if r.type_code != crate::geometry::SYMBOL_INSTANCE {
+        return None;
+    }
+    let at = if rev >= crate::geometry::REVISION_2019 { 0x8E } else { 0x82 };
+    r.data.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
 }
 
 /// End-of-list marker records: type 0, length 0x58.
@@ -159,6 +169,8 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
     // Index of the Object created for each record, and layer name per record.
     let mut object_of: Vec<Option<usize>> = vec![None; recs.len()];
     let mut layer_of: Vec<Option<String>> = vec![None; recs.len()];
+    // Symbol definition (index into doc.symbol_definitions) containing each record.
+    let mut symdef_of: Vec<Option<usize>> = vec![None; recs.len()];
     let model_ancestor = |i: usize, object_of: &Vec<Option<usize>>| {
         let mut cur = parent[i];
         while let Some(p) = cur {
@@ -174,6 +186,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
             continue;
         }
         layer_of[i] = parent[i].and_then(|p| layer_of[p].clone());
+        symdef_of[i] = parent[i].and_then(|p| symdef_of[p]);
         match ObjectType::from_code(r.type_code as u16) {
             ObjectType::Layer => {
                 let name = name_of(r).unwrap_or_else(|| format!("Layer {}", name_index(r)));
@@ -186,6 +199,13 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                     wall_height: 0.0,
                     scale: None,
                     visible: true,
+                });
+            }
+            ObjectType::SymbolDefinition => {
+                symdef_of[i] = Some(doc.symbol_definitions.len());
+                doc.symbol_definitions.push(SymbolDefinition {
+                    name: name_of(r).unwrap_or_else(|| format!("Symbol {}", name_index(r))),
+                    children: Vec::new(),
                 });
             }
             ObjectType::ClassDefinition => {
@@ -214,6 +234,9 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
             }
             t if is_model_object(t) => {
                 let parent_obj = model_ancestor(i, &object_of).map(|p| doc.objects[p].id.clone());
+                if let (None, Some(sd)) = (&parent_obj, symdef_of[i]) {
+                    doc.symbol_definitions[sd].children.push(format!("rec{:08x}", r.offset));
+                }
                 object_of[i] = Some(doc.objects.len());
                 doc.objects.push(Object {
                     id: format!("rec{:08x}", r.offset),
@@ -226,7 +249,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                     parameters: Default::default(),
                     records: Vec::new(),
                     ifc: None,
-                    symbol: None,
+                    symbol: symbol_ref(r, h.format_revision).and_then(|k| names.get(k)).map(str::to_string),
                     transform: crate::geometry::transform(r, h.format_revision),
                     geometry: crate::geometry::decode_all(r, h.format_revision),
                 });

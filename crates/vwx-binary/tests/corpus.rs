@@ -192,3 +192,24 @@ fn extrusions_land_on_their_stored_bounding_box() {
     // Misses are mostly round profiles, approximated by 64 segments.
     assert!(n == 0 || ok * 10 >= n * 8, "{ok}/{n}");
 }
+
+#[test]
+fn symbol_instances_resolve_and_carry_a_frame() {
+    let (mut n, mut resolved, mut framed) = (0, 0, 0);
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(h) = Header::parse(&bytes) else { continue };
+        if h.app_version.0 < 23 {
+            continue;
+        }
+        let c = vwx_binary::Container::parse(&bytes).unwrap();
+        let doc = vwx_binary::document::build(&c, None).unwrap();
+        for o in doc.objects.iter().filter(|o| o.type_code == 15) {
+            n += 1;
+            resolved += usize::from(o.symbol.as_ref().is_some_and(|s| doc.symbol_definitions.iter().any(|d| &d.name == s)));
+            framed += usize::from(o.transform.is_some());
+        }
+    }
+    eprintln!("symbol instances: {n}, resolved {resolved}, with transform {framed}");
+    assert!(resolved * 100 >= n * 95 && framed * 100 >= n * 95, "{resolved}/{framed}/{n}");
+}

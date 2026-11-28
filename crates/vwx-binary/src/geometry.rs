@@ -38,7 +38,11 @@ pub const POLYGON: u8 = 5;
 pub const ARC: u8 = 6;
 pub const POLYLINE: u8 = 21;
 pub const WALL: u8 = 68;
+pub const SYMBOL_INSTANCE: u8 = 15;
 pub const EXTRUDE: u8 = 24;
+pub const SWEEP: u8 = 34;
+pub const CSG_SOLID: u8 = 84;
+pub const SOLID: u8 = 95;
 pub const PLUGIN: u8 = 86;
 /// Bytes per polyline vertex.
 const PATH_VERTEX_SIZE: usize = 36;
@@ -231,16 +235,19 @@ pub fn to_plan(g: Geometry) -> Geometry {
 }
 
 /// Orientation of objects that carry a local frame: four (x, y, z) triples,
-/// the images of the local x, y and z axes and the origin. Extrusions
-/// (type 24) store it at 0xCC (0xC0 in VW2018), plug-in objects (type 86)
-/// at 0xF0 (0xE4). Rejected unless the 3x3 part is orthonormal.
+/// the images of the local x, y and z axes and the origin, relative to the
+/// parent. VW2018 offsets: symbol instance (15) 0x8A, extrusion (24),
+/// sweep (34) and CSG solid (84) 0xC0, plug-in object (86) 0xE4, solid (95)
+/// 0x88; VW2019+ adds 0xC. Rejected unless the 3x3 part is orthonormal.
 pub fn transform(rec: &RawRecord<'_>, format_revision: u32) -> Option<Transform> {
     let new = is_2019(format_revision);
     let at = match rec.type_code {
-        EXTRUDE => if new { 0xCC } else { 0xC0 },
-        PLUGIN => if new { 0xF0 } else { 0xE4 },
+        SYMBOL_INSTANCE => 0x8A,
+        EXTRUDE | SWEEP | CSG_SOLID => 0xC0,
+        PLUGIN => 0xE4,
+        SOLID => 0x88,
         _ => return None,
-    };
+    } + if new { 0xC } else { 0 };
     let v: Vec<f64> = (0..12).map(|i| f64_at(rec.data, at + 8 * i)).collect::<Option<_>>()?;
     let axis = |i: usize| [v[3 * i], v[3 * i + 1], v[3 * i + 2]];
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
