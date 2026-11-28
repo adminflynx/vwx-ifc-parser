@@ -178,6 +178,14 @@ izquierda o derecha), cota de base, componentes, aberturas y muros curvos (tipo 
 En el archivo WallTest los muros no encajan con su caja; falta ver si hay una
 matriz del contenedor (ver 1.9).
 
+### 1.8b Capas (tipo 31)
+
+VW2019+: elevación `f64` en 0x20E, altura de muro por defecto en 0x216 y escala en
+0x28A. Confirmado en floor-plan: las capas "FF" están a 3550 y las "GF" a 0. Las z de
+los objetos son relativas a la elevación de su capa. En VW2018 la disposición
+cambia: 0x202 parece la elevación (1219,2 en Theater), sin confirmar, y no se aplica.
+El tipo de capa (diseño u hoja) aún no se distingue.
+
 ### 1.9 Matrices y extrusiones (tipo 24)
 
 Algunos objetos guardan su sistema local como cuatro ternas `f64` (x, y, z): las
@@ -211,8 +219,8 @@ hijo (polígono, polilínea, rectángulo o círculo) en el plano xy local; el mo
 mete en `Geometry::Extrusion` y quita ese hijo de la lista de objetos.
 
 Corpus: 1627/1820 extrusiones encajan en su caja guardada; casi todas las demás
-tienen perfil circular (aproximado con 64 lados). Falta la elevación de la capa y
-saber si grupos y muros tienen matriz propia.
+tienen perfil circular (aproximado con 64 lados). Falta saber si grupos y muros
+tienen matriz propia.
 
 ## 2. Modelo de datos conocido (por el SDK, no por el binario)
 
@@ -262,6 +270,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
 | 2026-11-28 | (ninguno aún) | Investigación pública: no existe especificación ni parser abierto. Solo la firma en el offset 14. |
+| 2026-11-28 | 67 públicos de GitHub | Elevación, altura de muro y escala de capas (VW2019+). |
 | 2026-11-28 | 67 públicos de GitHub | Matrices de símbolos, barridos, sólidos; instancias de símbolo enlazadas a su definición (969/969). |
 | 2026-11-28 | 67 públicos de GitHub | Los puntos 2D van en orden (y, x) y los ángulos desde el norte en sentido horario: la geometría 2D anterior salía reflejada. Matrices de extrusiones y plug-ins; extrusiones con perfil y profundidad. |
 | 2026-11-28 | 67 públicos de GitHub | Muros rectos: inicio, fin, espesor y altura (267/267). |

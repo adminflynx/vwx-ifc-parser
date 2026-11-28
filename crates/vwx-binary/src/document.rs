@@ -56,6 +56,20 @@ fn attach_record(obj: &mut Object, format: &str, values: Vec<(String, Value)>) {
     obj.records.push(Record { format: format.to_string(), values: values.into_iter().collect() });
 }
 
+/// Layer elevation, default wall height and scale (VW2019+ only: f64 at
+/// 0x20E, 0x216 and 0x28A). Confirmed on a file whose first-floor layers
+/// sit at 3550 and ground-floor layers at 0. VW2018 layers use another
+/// layout and keep the defaults.
+fn layer_levels(r: &RawRecord<'_>, rev: u32) -> (f64, f64, Option<f64>) {
+    let f = |o: usize| {
+        r.data.get(o..o + 8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).filter(|v| v.is_finite() && v.abs() < 1e7)
+    };
+    if rev < crate::geometry::REVISION_2019 {
+        return (0.0, 0.0, None);
+    }
+    (f(0x20E).unwrap_or(0.0), f(0x216).filter(|v| *v >= 0.0).unwrap_or(0.0), f(0x28A).filter(|v| *v > 0.0))
+}
+
 /// Symbol instances (type 15) name their definition by its name-table
 /// index, u32 at 0x8E (0x82 in VW2018).
 fn symbol_ref(r: &RawRecord<'_>, rev: u32) -> Option<u32> {
@@ -191,13 +205,14 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
             ObjectType::Layer => {
                 let name = name_of(r).unwrap_or_else(|| format!("Layer {}", name_index(r)));
                 layer_of[i] = Some(name.clone());
+                let (elevation, wall_height, scale) = layer_levels(r, h.format_revision);
                 doc.layers.push(Layer {
                     name,
                     kind: LayerKind::Design,
                     story: None,
-                    elevation: 0.0,
-                    wall_height: 0.0,
-                    scale: None,
+                    elevation,
+                    wall_height,
+                    scale,
                     visible: true,
                 });
             }

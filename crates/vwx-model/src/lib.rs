@@ -90,7 +90,8 @@ pub struct Layer {
     /// Story this layer belongs to, by name.
     #[serde(default)]
     pub story: Option<String>,
-    /// Layer elevation (Z of its ground plane).
+    /// Layer elevation (Z of its ground plane). Object geometry z values are
+    /// relative to it.
     #[serde(default)]
     pub elevation: f64,
     /// Default wall height of the layer.
