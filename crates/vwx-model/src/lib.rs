@@ -285,6 +285,23 @@ pub enum Geometry {
     Arc { center: [f64; 3], radius: f64, start_deg: f64, sweep_deg: f64 },
     Extrusion { profile: Vec<[f64; 2]>, #[serde(default)] holes: Vec<Vec<[f64; 2]>>, depth: f64 },
     Mesh { vertices: Vec<[f64; 3]>, faces: Vec<Vec<u32>> },
+    /// CSG solid (type 84): `operation` applied to the child objects listed in
+    /// `operands`, in order (the first is the base of a difference). Operands
+    /// keep their own geometry and transform, relative to this object, and
+    /// should not be exported on their own (`IfcBooleanResult`).
+    Boolean { operation: BooleanOp, operands: Vec<String> },
+}
+
+/// Operation of a CSG solid.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BooleanOp {
+    Union,
+    Intersection,
+    Difference,
+    /// A one-operand feature (fillet, chamfer, shell...) whose parameters are
+    /// not decoded yet: the raw operation code.
+    Other(u8),
 }
 
 fn default_true() -> bool {

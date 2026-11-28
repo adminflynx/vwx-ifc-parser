@@ -304,6 +304,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
     // indices in object_of.
     place_walls(&mut doc, &recs, &object_of, h.format_revision);
     build_extrusions(&mut doc, &recs, &object_of, h.format_revision);
+    build_booleans(&mut doc, &recs, &object_of, h.format_revision);
     Ok(doc)
 }
 
@@ -353,12 +354,19 @@ fn outline(g: &Geometry) -> Option<Vec<[f64; 2]>> {
 /// here) becomes a z translation.
 fn build_extrusions(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Option<usize>], rev: u32) {
     let mut drop = std::collections::BTreeSet::new();
+    let mut rec_of = vec![None; doc.objects.len()];
+    for (i, o) in object_of.iter().enumerate() {
+        if let Some(o) = *o {
+            rec_of[o] = Some(i);
+        }
+    }
     for (i, r) in recs.iter().enumerate() {
         let (Some(oi), Some((depth, base))) = (object_of[i], crate::geometry::extrusion_depth(r, rev)) else { continue };
         let id = doc.objects[oi].id.clone();
         let child = doc.objects.iter().position(|o| o.parent.as_deref() == Some(&id));
         let Some(ci) = child else { continue };
-        let Some(profile) = doc.objects[ci].geometry.first().and_then(outline) else { continue };
+        let lenient = || rec_of[ci].and_then(|ri| crate::geometry::profile(&recs[ri], rev)).as_ref().and_then(outline);
+        let Some(profile) = doc.objects[ci].geometry.first().and_then(outline).or_else(lenient) else { continue };
         doc.objects[oi].geometry = vec![Geometry::Extrusion { profile, holes: Vec::new(), depth }];
         // Slab heights are absolute; the model keeps z relative to the layer.
         let base = base - layer_elevation(doc, oi);
@@ -370,6 +378,36 @@ fn build_extrusions(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Opt
         drop.insert(doc.objects[ci].id.clone());
     }
     doc.objects.retain(|o| !drop.contains(&o.id));
+}
+
+/// CSG solids reference their child objects as operands. Runs after
+/// `build_extrusions`, so only object ids are used.
+fn build_booleans(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Option<usize>], rev: u32) {
+    use vwx_model::BooleanOp;
+    let mut found = Vec::new();
+    for (i, r) in recs.iter().enumerate() {
+        let (Some(_), Some(code)) = (object_of[i], crate::geometry::csg_operation(r, rev)) else { continue };
+        if code == crate::geometry::CSG_GENERIC {
+            continue;
+        }
+        let operation = match code {
+            1 => BooleanOp::Union,
+            2 => BooleanOp::Intersection,
+            3 => BooleanOp::Difference,
+            c => BooleanOp::Other(c),
+        };
+        found.push((format!("rec{:08x}", r.offset), operation));
+    }
+    for (id, operation) in found {
+        let operands: Vec<String> =
+            doc.objects.iter().filter(|o| o.parent.as_deref() == Some(id.as_str())).map(|o| o.id.clone()).collect();
+        if operands.is_empty() {
+            continue;
+        }
+        if let Some(o) = doc.objects.iter_mut().find(|o| o.id == id) {
+            o.geometry = vec![Geometry::Boolean { operation, operands }];
+        }
+    }
 }
 
 /// Drawable and BIM object types that become [`Object`]s.

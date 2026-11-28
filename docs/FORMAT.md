@@ -256,6 +256,30 @@ Coordenadas 3D en marco normal (x, y, z), sin el cambio de ejes de lo 2D.
   registro; la cuenta es el `u16` previo (VW2019+) o el de 0x82 (VW2018). El modelo
   junta las caras en la `Mesh` del ancestro. Corpus: 55/55 mallas con caras.
 
+### 1.12 Sólidos CSG (84) y caché de sólido (114)
+
+- **Operación:** un byte en 0x171 (0x17D en VW2019+), justo después de la matriz
+  (0xC0/0xCC + 96 bytes) y 0x51 bytes de relleno. 1 = unión, 2 = intersección,
+  3 = diferencia (el primer hijo es la base: la caja del resultado coincide con la
+  suya), 26 = sólido sin historial, 16/17/19 = operaciones de un solo operando
+  (probablemente empalme, chaflán y vaciado; parámetros sin decodificar).
+- **Operandos:** los hijos sólidos en orden de flujo (extrusiones, barridos, otros
+  CSG, plug-ins, polígonos 3D). El modelo da `Geometry::Boolean { operation,
+  operands }` con los ids; el escritor IFC debe emitir `IfcBooleanResult` y no
+  exportar los operandos aparte. Corpus: 209 binarios, 202 con dos o más operandos.
+- **Sin historial (26):** muros, losas y plug-ins llevan un CSG así como cuerpo 3D
+  calculado. No tiene operandos; el cuerpo vive en un hijo de tipo 114.
+- **Tipo 114:** directorio de 15 entradas `{u16 etiqueta, u32 desplazamiento}`
+  (0xFFFF = libre), precedido por `{u16, u32 tamaño total}`, en 0x60 (0x4E en
+  VW2019+). Los desplazamientos son relativos al directorio. Secciones: 0 =
+  vértices `f64` x, y, z (24 bytes); 13 y 14 = polilíneas de alambre `{u16 n,
+  u32 primer vértice}`; 19 = Parasolid XT binario (`PS\0\0\03: TRANSMIT FILE
+  created by modeller`). La caché es solo alambre (aristas), no caras, así que el
+  sólido real exige leer el XT de Parasolid (pendiente).
+- **Perfiles fuera de caja:** en archivos convertidos (Payne, creado en VW2010) el
+  perfil de una extrusión está en el marco local pero su caja no, así que el perfil
+  se lee sin la comprobación de caja. Extrusiones con perfil: 2296/2321.
+
 ## 2. Modelo de datos conocido (por el SDK, no por el binario)
 
 Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
@@ -297,12 +321,16 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 8. ~~Registros y property sets IFC~~ (resuelto; falta el XML `CustomPSetsData` del bloque `TSPC`
    y el significado de `prmN_type`).
 9. Geometría de objetos paramétricos (muros, losas, plug-ins): ¿se guarda la geometría
-   resultante o solo los parámetros?
+   resultante o solo los parámetros? En parte: muros y losas tienen sus parámetros
+   decodificados; el cuerpo calculado está como Parasolid XT en el tipo 114 (sección 1.12).
+10. Lectura del Parasolid XT binario (caras y superficies) para sólidos sin historial.
+11. Parámetros de las operaciones de un operando (16, 17, 19) y de los barridos (34).
 
 ## 4. Bitácora
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-28 | 67 públicos de GitHub | Sólidos CSG: operación y operandos (202/209); caché 114 con alambre y Parasolid XT; perfiles fuera de caja (2296/2321 extrusiones). |
 | 2026-11-28 | 67 públicos de GitHub | Polígonos 3D (108/113), mallas con vértices y caras (55/55). |
 | 2026-11-28 | (ninguno aún) | Investigación pública: no existe especificación ni parser abierto. Solo la firma en el offset 14. |
 | 2026-11-28 | 67 públicos de GitHub | Inicio del bloque de valores de registros corregido (P+6+N); parámetros y nombre de los plug-ins (8364/8528). |

@@ -137,10 +137,11 @@ fn closed(pts: impl IntoIterator<Item = [f64; 2]>) -> Geometry {
 }
 
 /// Accepted only when the four corners span the bounding box exactly.
-fn rectangle_at(d: &[u8], b: &[f64; 4], k: usize) -> Option<Geometry> {
+/// Without a box (`None`) the check is skipped.
+fn rectangle_at(d: &[u8], b: Option<&[f64; 4]>, k: usize) -> Option<Geometry> {
     let f = Frame::read(d, k)?;
     let c = f.corners();
-    spans(&c, b).then(|| closed(c))
+    b.is_none_or(|b| spans(&c, b)).then(|| closed(c))
 }
 
 /// Segments used to approximate an ellipse.
@@ -148,16 +149,17 @@ const ELLIPSE_SEGMENTS: usize = 64;
 
 /// Ovals use the rectangle frame; the ellipse is inscribed in it. A circle
 /// becomes an [`Geometry::Arc`] of 360 degrees, an ellipse a closed polyline.
-fn oval_at(d: &[u8], b: &[f64; 4], k: usize) -> Option<Geometry> {
+fn oval_at(d: &[u8], b: Option<&[f64; 4]>, k: usize) -> Option<Geometry> {
     let f = Frame::read(d, k)?;
     let (ra, rb) = (f.a.abs() / 2.0, f.b.abs() / 2.0);
     let c = f.at(0.5, 0.5);
     let hx = (ra * f.u[0]).hypot(rb * f.w[0]);
     let hy = (ra * f.u[1]).hypot(rb * f.w[1]);
-    if !spans(&[[c[0] - hx, c[1] - hy], [c[0] + hx, c[1] + hy]], b) {
+    if b.is_some_and(|b| !spans(&[[c[0] - hx, c[1] - hy], [c[0] + hx, c[1] + hy]], b)) {
         return None;
     }
-    if (ra - rb).abs() <= tolerance(b) {
+    let tol = b.map_or(1e-6 * (1.0 + ra.max(rb)), tolerance);
+    if (ra - rb).abs() <= tol {
         return Some(Geometry::Arc { center: [c[0], c[1], 0.0], radius: ra, start_deg: 0.0, sweep_deg: 360.0 });
     }
     Some(closed((0..ELLIPSE_SEGMENTS).map(|i| {
@@ -196,6 +198,36 @@ pub fn decode_all(rec: &RawRecord<'_>, format_revision: u32) -> Vec<Geometry> {
 pub fn wall_bottom(rec: &RawRecord<'_>, format_revision: u32) -> Option<f64> {
     (rec.type_code == WALL).then_some(())?;
     f64_at(rec.data, if is_2019(format_revision) { 0xCF } else { 0xC0 })
+}
+
+/// Closed outline of a 2D record used as a profile (extrusions, slabs), in
+/// plan coordinates. Profiles live in their owner's local frame while their
+/// stored box often does not, so rectangles, ovals and polygons are read
+/// without the box check when [`decode`] rejects them.
+pub fn profile(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
+    if let Some(g) = decode(rec, format_revision) {
+        return Some(g);
+    }
+    let d = rec.data;
+    let g = geometry_offset(format_revision);
+    let k = if is_2019(format_revision) { g + 0x24 } else { g + 0x20 };
+    let stored = match rec.type_code {
+        RECTANGLE => rectangle_at(d, None, k),
+        OVAL => oval_at(d, None, k),
+        POLYGON => {
+            let (count_at, verts_at) = if is_2019(format_revision) { (g + 0x26, g + 0x28) } else { (g + 0x22, g + 0x24) };
+            let n = u16::from_le_bytes(d.get(count_at..count_at + 2)?.try_into().ok()?) as usize;
+            if n < 3 || verts_at + n * 16 > d.len() {
+                return None;
+            }
+            let pts = (0..n)
+                .map(|i| Some([f64_at(d, verts_at + 16 * i)?, f64_at(d, verts_at + 16 * i + 8)?, 0.0]))
+                .collect::<Option<Vec<_>>>()?;
+            pts.iter().flatten().all(|v| v.is_finite() && v.abs() < 1e9).then_some(Geometry::Polyline { points: pts, closed: true })
+        }
+        _ => None,
+    }?;
+    Some(to_plan(stored))
 }
 
 /// Geometry of lines, rectangles, ovals, polygons, arcs and polylines in
@@ -308,6 +340,7 @@ pub fn to_plan(g: Geometry) -> Geometry {
             depth,
         },
         Geometry::Mesh { vertices, faces } => Geometry::Mesh { vertices: vertices.into_iter().map(swap).collect(), faces },
+        b @ Geometry::Boolean { .. } => b,
     }
 }
 
@@ -355,6 +388,21 @@ pub fn extrusion_depth(rec: &RawRecord<'_>, format_revision: u32) -> Option<(f64
     (depth >= 0.0 && base.abs() < 1e7).then_some((depth, base))
 }
 
+/// Operation code of a CSG solid (type 84), one byte at 0x171 (0x17D in
+/// VW2019+), right after the matrix block: 1 union, 2 intersection,
+/// 3 difference, 26 a solid without history (Parasolid body only, in a
+/// type-114 child), 16/17/19 one-operand features.
+pub fn csg_operation(rec: &RawRecord<'_>, format_revision: u32) -> Option<u8> {
+    if rec.type_code != CSG_SOLID {
+        return None;
+    }
+    let at = if is_2019(format_revision) { 0x17D } else { 0x171 };
+    rec.data.get(at).copied()
+}
+
+/// CSG operation code of a solid without history.
+pub const CSG_GENERIC: u8 = 26;
+
 /// Straight wall (type 68). VW2019+: start (stored y, x) at 0x9E, end at
 /// 0xAE, one byte, thickness at 0xBF, then three (top, bottom) pairs of
 /// absolute heights from 0xC7 (overall, start, end; equal in almost all
@@ -400,9 +448,9 @@ pub fn decode_stored(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geomet
             let b = bbox(rec, g)?;
             // Corner, direction of the first side, then the two signed side
             // lengths. VW2019+ stores them 4 bytes later than VW2018.
-            rectangle_at(d, &b, if is_2019(format_revision) { g + 0x24 } else { g + 0x20 })
+            rectangle_at(d, Some(&b), if is_2019(format_revision) { g + 0x24 } else { g + 0x20 })
         }
-        OVAL => oval_at(d, &bbox(rec, g)?, if is_2019(format_revision) { g + 0x24 } else { g + 0x20 }),
+        OVAL => oval_at(d, Some(&bbox(rec, g)?), if is_2019(format_revision) { g + 0x24 } else { g + 0x20 }),
         ARC => arc_at(d, &bbox(rec, g)?, if is_2019(format_revision) { g + 0x28 } else { g + 0x24 }),
         POLYGON => {
             let b = bbox(rec, g)?;
@@ -534,6 +582,24 @@ mod tests {
         let mut bad = d.clone();
         bad[0x68 + 0x44..0x68 + 0x4C].copy_from_slice(&5.0f64.to_le_bytes());
         assert!(decode_stored(&raw(&bad), 0x9e0).is_none());
+        // ...but read as a profile, where the box is in another frame.
+        let Some(Geometry::Polyline { points, .. }) = profile(&raw(&bad), 0x9e0) else { panic!() };
+        assert_eq!(points.len(), 4);
+    }
+
+    #[test]
+    fn reads_csg_operation() {
+        // VW2018 (374 bytes) and VW2019+ (386 bytes) CSG solids: subtraction.
+        let mut d = vec![0u8; 374];
+        d[0x19] = CSG_SOLID;
+        d[0x171] = 3;
+        assert_eq!(csg_operation(&raw(&d), 0x9c0), Some(3));
+        let mut d = vec![0u8; 386];
+        d[0x19] = CSG_SOLID;
+        d[0x17D] = 1;
+        assert_eq!(csg_operation(&raw(&d), 0x9e0), Some(1));
+        d[0x19] = EXTRUDE;
+        assert_eq!(csg_operation(&raw(&d), 0x9e0), None);
     }
 
     #[test]
