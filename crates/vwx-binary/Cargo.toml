@@ -10,3 +10,4 @@ serde.workspace = true
 thiserror.workspace = true
 flate2.workspace = true
 snap = "1.1.2"
+vwx-model.workspace = true

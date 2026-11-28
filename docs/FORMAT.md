@@ -67,6 +67,27 @@ registros de tipo 0 y longitud 0x58 parecen marcadores de fin de lista.
 
 VW13 (2008) usa otra disposición de registros; queda fuera por ahora.
 
+### 1.4 Tabla de nombres (tipo 55)
+
+Los nombres de clases, formatos de registro, estilos de muro, tipos de línea,
+símbolos, etc. están en un único registro de tipo 55, indexados por el número
+que cada registro guarda en 0x1A (u32).
+
+* VW2021+: `u32 count` en 0x58, luego `count × { u32 índice, u32 bytes, nombre UTF-16LE }`.
+* VW2018: `u32 count`, 12 bytes, `count × { u32 índice, 8 bytes }`, 4 bytes,
+  luego `count × { u32 bytes, nombre UTF-16LE }`.
+* VW2016: otra disposición, pendiente.
+
+Las capas sin entrada en la tabla llevan su nombre al final de su propio registro:
+`u32 bytes, nombre UTF-16LE, relleno de ceros`.
+
+### 1.5 Jerarquía
+
+Cada registro guarda en 0x26 (u64) una referencia a su contenedor (son direcciones
+de memoria de cuando se guardó el archivo). Los hijos de un objeto aparecen justo
+después de él con su propia referencia de contenedor, y la lista se cierra con un
+registro de tipo 0 y longitud 0x58 que repite esa referencia.
+
 ## 2. Modelo de datos conocido (por el SDK, no por el binario)
 
 Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
@@ -100,8 +121,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 3. ~~Delimitación de objetos~~ (registros con longitud, resuelto).
 4. Campos de la cabecera de registro entre 0x04 y 0x38: ¿identificador, padre,
    siguiente objeto, capa, clase? El GUID de 16 bytes cerca de 0x38 parece el UUID del objeto.
-5. Nombres de capas y clases: no aparecen como texto dentro de su registro;
-   buscar una tabla de nombres.
+5. ~~Nombres de capas y clases~~ (tabla de nombres, resuelto para VW2018+).
 6. ¿Dónde están las tablas de nombres (capas, clases, formatos de registro)?
    (`vwx find --text`)
 7. Codificación de coordenadas: dibujar valores reconocibles (1234.5 mm) y buscarlos
@@ -115,4 +135,5 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
 | 2026-11-28 | (ninguno aún) | Investigación pública: no existe especificación ni parser abierto. Solo la firma en el offset 14. |
+| 2026-11-28 | 67 públicos de GitHub | Tabla de nombres (tipo 55) y nombres de capa al final del registro. |
 | 2026-11-28 | 67 públicos de GitHub | Cabecera big-endian decodificada; tamaño del prefijo = revisión de formato; cuerpo Snappy en trozos desde VW2021; registros con longitud y tipo `GetTypeN` en 0x19. |

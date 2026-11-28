@@ -8,11 +8,14 @@
 
 pub mod container;
 pub mod diff;
+pub mod document;
 pub mod header;
 pub mod hexdump;
+pub mod names;
 pub mod record;
 pub mod scan;
 
 pub use container::{BodyEncoding, Container, ContainerError};
 pub use header::{Header, HeaderError};
+pub use names::NameTable;
 pub use record::{records, RawRecord};

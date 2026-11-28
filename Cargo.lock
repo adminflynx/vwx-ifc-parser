@@ -306,6 +306,7 @@ dependencies = [
  "serde",
  "snap",
  "thiserror",
+ "vwx-model",
 ]
 
 [[package]]

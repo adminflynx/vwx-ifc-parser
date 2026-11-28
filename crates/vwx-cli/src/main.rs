@@ -75,6 +75,15 @@ enum Command {
         #[arg(long)]
         strings: bool,
     },
+    /// Document summary decoded so far (layers, classes, record formats, objects).
+    Summary {
+        file: PathBuf,
+        /// Print the full document model as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the document name table (classes, record formats, styles...).
+    Names { file: PathBuf },
     /// Count records per object type.
     Types { file: PathBuf },
     /// Compare two files byte by byte.
@@ -205,6 +214,43 @@ fn main() -> Result<()> {
             }
             if let Some(e) = err {
                 println!("error: {e}");
+            }
+        }
+        Command::Summary { file, json } => {
+            let c = Container::parse(&read(&file)?)?;
+            let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
+            let doc = vwx_binary::document::build(&c, name)?;
+            if json {
+                println!("{}", doc.to_json_pretty());
+            } else {
+                println!("Vectorworks {}", doc.source.vectorworks_version.as_deref().unwrap_or("?"));
+                println!("layers ({}):", doc.layers.len());
+                for l in &doc.layers {
+                    println!("  {}", l.name);
+                }
+                println!("classes ({}):", doc.classes.len());
+                for c in &doc.classes {
+                    println!("  {}", c.name);
+                }
+                println!("record formats ({}):", doc.record_formats.len());
+                for r in &doc.record_formats {
+                    println!("  {}", r.name);
+                }
+                let mut counts = std::collections::BTreeMap::new();
+                for o in &doc.objects {
+                    *counts.entry(format!("{:?}", o.object_type())).or_insert(0usize) += 1;
+                }
+                println!("objects ({}):", doc.objects.len());
+                for (t, n) in counts {
+                    println!("  {t:<20} {n}");
+                }
+            }
+        }
+        Command::Names { file } => {
+            let c = Container::parse(&read(&file)?)?;
+            let recs = record::records(&c.body)?;
+            for (i, n) in vwx_binary::NameTable::from_records(&recs).names {
+                println!("{i:6}\t{n}");
             }
         }
         Command::Types { file } => {

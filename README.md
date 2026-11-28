@@ -20,6 +20,9 @@ confirmado y lo que falta se documenta en [`docs/FORMAT.md`](docs/FORMAT.md).
 ```sh
 cargo run -p vwx-cli -- info archivo.vwx            # resumen
 cargo run -p vwx-cli -- header archivo.vwx          # cabecera decodificada
+cargo run -p vwx-cli -- summary archivo.vwx         # capas, clases, formatos de registro y objetos
+cargo run -p vwx-cli -- summary archivo.vwx --json  # lo mismo como JSON (modelo vwx-model)
+cargo run -p vwx-cli -- names archivo.vwx           # tabla de nombres del documento
 cargo run -p vwx-cli -- types archivo.vwx           # cuántos objetos hay de cada tipo
 cargo run -p vwx-cli -- records archivo.vwx --type 68 --strings   # registros (p. ej. muros)
 cargo run -p vwx-cli -- body archivo.vwx cuerpo.bin  # cuerpo descomprimido

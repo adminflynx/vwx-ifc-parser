@@ -65,3 +65,22 @@ fn bodies_of_vw2016_and_later_tile_into_records() {
     }
     eprintln!("tiled {checked} sample bodies");
 }
+
+#[test]
+fn vw2018_and_later_expose_layer_and_class_names() {
+    let mut checked = 0;
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(h) = Header::parse(&bytes) else { continue };
+        if h.app_version.0 < 23 {
+            continue; // VW2016 name table layout not decoded yet
+        }
+        let c = vwx_binary::Container::parse(&bytes).unwrap();
+        let doc = vwx_binary::document::build(&c, None).unwrap();
+        assert!(!doc.layers.is_empty(), "{}: no layers", f.display());
+        assert!(doc.layers.iter().all(|l| !l.name.is_empty()), "{}: unnamed layer", f.display());
+        assert!(doc.classes.len() >= 2, "{}: expected at least None and Dimension classes", f.display());
+        checked += 1;
+    }
+    eprintln!("named {checked} sample documents");
+}
