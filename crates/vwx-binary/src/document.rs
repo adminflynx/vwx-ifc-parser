@@ -3,7 +3,7 @@
 //! What is filled today: source info, layers (with names), classes, record
 //! formats with their fields, and one [`vwx_model::Object`] per drawable or
 //! BIM record with its type, name, layer, class, parent, attached records,
-//! IFC data and, for lines, rectangles and polygons, 2D geometry.
+//! IFC data and geometry (2D objects, polylines and straight walls).
 
 use crate::container::Container;
 use crate::names::NameTable;
@@ -228,7 +228,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                     ifc: None,
                     symbol: None,
                     transform: None,
-                    geometry: crate::geometry::decode(r, h.format_revision).into_iter().collect(),
+                    geometry: crate::geometry::decode_all(r, h.format_revision),
                 });
             }
             _ => {}

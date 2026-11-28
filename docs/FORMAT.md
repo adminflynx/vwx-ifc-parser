@@ -151,6 +151,23 @@ un archivo híbrido 2D/3D (Payne, VW2018) y en SkatePark2: los puntos están en
 coordenadas locales y la caja en coordenadas del dibujo, así que hay una matriz
 (plano de trabajo 3D o similar) guardada en otro lugar. Pendiente encontrarla.
 
+### 1.8 Muros rectos (tipo 68)
+
+| VW2019+ | VW2018 | Contenido |
+|---|---|---|
+| 0x9E | 0x90 | inicio x, y (`f64`) |
+| 0xAE | 0xA0 | fin x, y |
+| 0xBF | 0xB0 | espesor (en VW2019+ va tras un byte extra, sin alinear) |
+| 0xC7 | 0xB8 | altura; siguen dos alturas más cada 16 bytes, iguales en casi todas las muestras |
+
+La caja de los muros está a menudo desactualizada, así que no sirve para validar.
+Los muros encadenados comparten puntos (el fin de uno es el inicio del siguiente),
+lo que confirma los campos. El modelo da el eje como `Line` y el cuerpo como
+`Extrusion` centrada en el eje desde z = 0. Falta: tipo de alineación (eje, cara
+izquierda o derecha), cota de base, componentes, aberturas y muros curvos (tipo 89).
+En el archivo WallTest los muros están en coordenadas locales (como los objetos 2D
+de 1.7), así que hace falta la matriz del contenedor.
+
 ## 2. Modelo de datos conocido (por el SDK, no por el binario)
 
 Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
@@ -199,6 +216,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
 | 2026-11-28 | (ninguno aún) | Investigación pública: no existe especificación ni parser abierto. Solo la firma en el offset 14. |
+| 2026-11-28 | 67 públicos de GitHub | Muros rectos: inicio, fin, espesor y altura (267/267). |
 | 2026-11-28 | 67 públicos de GitHub | Arcos, óvalos y polilíneas con vértices curvos. Algunos objetos 2D guardan puntos locales con caja global. |
 | 2026-11-28 | 67 públicos de GitHub | Geometría 2D: líneas, rectángulos (también rotados) y polígonos; disposición según la revisión de formato. |
 | 2026-11-28 | 67 públicos de GitHub | Formatos de registro, valores, IFC (`NNA_*`) y árbol por referencias de contenedor. |

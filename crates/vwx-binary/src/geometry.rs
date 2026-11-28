@@ -26,6 +26,7 @@ pub const OVAL: u8 = 4;
 pub const POLYGON: u8 = 5;
 pub const ARC: u8 = 6;
 pub const POLYLINE: u8 = 21;
+pub const WALL: u8 = 68;
 /// Bytes per polyline vertex.
 const PATH_VERTEX_SIZE: usize = 36;
 
@@ -159,6 +160,41 @@ fn arc_at(d: &[u8], b: &[f64; 4], k: usize) -> Option<Geometry> {
     let fits = inside(b, start[0], start[1]) && inside(b, end[0], end[1]);
     (r > 0.0 && on_circle && start_ok && fits && sweep_deg.abs() <= 360.0 + 1e-9)
         .then_some(Geometry::Arc { center: [c[0], c[1], 0.0], radius: r, start_deg, sweep_deg })
+}
+
+/// All geometry of a record: [`decode`] for simple objects; walls give
+/// their axis as a line and their body as an extrusion.
+pub fn decode_all(rec: &RawRecord<'_>, format_revision: u32) -> Vec<Geometry> {
+    if rec.type_code == WALL {
+        return wall(rec, format_revision).map(Vec::from).unwrap_or_default();
+    }
+    decode(rec, format_revision).into_iter().collect()
+}
+
+/// Straight wall (type 68). VW2019+: start x, y at 0x9E, end at 0xAE, one
+/// byte, thickness at 0xBF, height at 0xC7 (then two more heights at 0xD7
+/// and 0xE7, equal in almost all samples). VW2018: start at 0x90, end at
+/// 0xA0, thickness 0xB0, height 0xB8. The bounding box of walls is often
+/// stale, so it is not used to check them. The body assumes the wall is
+/// centred on its axis and starts at z = 0 (layer elevation not applied).
+pub fn wall(rec: &RawRecord<'_>, format_revision: u32) -> Option<[Geometry; 2]> {
+    let d = rec.data;
+    let (s, t, h) = if is_2019(format_revision) { (0x9E, 0xBF, 0xC7) } else { (0x90, 0xB0, 0xB8) };
+    let (sx, sy, ex, ey) = (f64_at(d, s)?, f64_at(d, s + 8)?, f64_at(d, s + 16)?, f64_at(d, s + 24)?);
+    let (thickness, height) = (f64_at(d, t)?, f64_at(d, h)?);
+    let len = (ex - sx).hypot(ey - sy);
+    if len <= 0.0 || thickness <= 0.0 || height < 0.0 {
+        return None;
+    }
+    let (nx, ny) = (-(ey - sy) / len * thickness / 2.0, (ex - sx) / len * thickness / 2.0);
+    Some([
+        Geometry::Line { start: [sx, sy, 0.0], end: [ex, ey, 0.0] },
+        Geometry::Extrusion {
+            profile: vec![[sx + nx, sy + ny], [ex + nx, ey + ny], [ex - nx, ey - ny], [sx - nx, sy - ny]],
+            holes: Vec::new(),
+            depth: height,
+        },
+    ])
 }
 
 /// Decodes the geometry of lines, rectangles, ovals, polygons, arcs and polylines. Returns `None`
@@ -304,6 +340,31 @@ mod tests {
         let Some(Geometry::Polyline { points, closed }) = decode(&raw(&d), 0x9e0) else { panic!() };
         assert!(closed && points.len() == ELLIPSE_SEGMENTS);
         assert!(points.iter().all(|p| (p[0] / 100.0).powi(2) + (p[1] / 50.0).powi(2) - 1.0 < 1e-9));
+    }
+
+    #[test]
+    fn decodes_walls_from_real_values() {
+        // VW2026 sample: (352.115, -4575) to (5550, -4575), 150 thick, 2650 high.
+        let mut d = vec![0u8; 0x8d1];
+        d[0x19] = WALL;
+        for (o, v) in [(0x9E, 352.115), (0xA6, -4575.0), (0xAE, 5550.0), (0xB6, -4575.0), (0xBF, 150.0), (0xC7, 2650.0)] {
+            d[o..o + 8].copy_from_slice(&f64::to_le_bytes(v));
+        }
+        let g = decode_all(&raw(&d), 0x9e0);
+        assert_eq!(g[0], Geometry::Line { start: [352.115, -4575.0, 0.0], end: [5550.0, -4575.0, 0.0] });
+        let Geometry::Extrusion { profile, depth, .. } = &g[1] else { panic!() };
+        assert_eq!(*depth, 2650.0);
+        assert_eq!(profile[0], [352.115, -4500.0]);
+        assert_eq!(profile[2], [5550.0, -4650.0]);
+
+        // VW2018 sample: (-381, -10668) to (8458.2, -10668), 295.275 thick, 14630.4 high.
+        let mut d = vec![0u8; 0x14a];
+        d[0x19] = WALL;
+        for (o, v) in [(0x90, -381.0), (0x98, -10668.0), (0xA0, 8458.2), (0xA8, -10668.0), (0xB0, 295.275), (0xB8, 14630.4)] {
+            d[o..o + 8].copy_from_slice(&f64::to_le_bytes(v));
+        }
+        let g = decode_all(&raw(&d), 0x9c0);
+        assert!(matches!(&g[1], Geometry::Extrusion { depth, .. } if *depth == 14630.4));
     }
 
     #[test]
