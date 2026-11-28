@@ -189,6 +189,12 @@ pub fn decode_all(rec: &RawRecord<'_>, format_revision: u32) -> Vec<Geometry> {
     decode(rec, format_revision).into_iter().collect()
 }
 
+/// Absolute z of a wall's base (see [`wall_stored`]).
+pub fn wall_bottom(rec: &RawRecord<'_>, format_revision: u32) -> Option<f64> {
+    (rec.type_code == WALL).then_some(())?;
+    f64_at(rec.data, if is_2019(format_revision) { 0xCF } else { 0xC0 })
+}
+
 /// Geometry of lines, rectangles, ovals, polygons, arcs and polylines in
 /// plan coordinates (see the module docs).
 pub fn decode(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
@@ -279,17 +285,20 @@ pub fn extrusion_depth(rec: &RawRecord<'_>, format_revision: u32) -> Option<(f64
     (depth >= 0.0 && base.abs() < 1e7).then_some((depth, base))
 }
 
-/// Straight wall (type 68). VW2019+: start x, y at 0x9E, end at 0xAE, one
-/// byte, thickness at 0xBF, height at 0xC7 (then two more heights at 0xD7
-/// and 0xE7, equal in almost all samples). VW2018: start at 0x90, end at
-/// 0xA0, thickness 0xB0, height 0xB8. The bounding box of walls is often
-/// stale, so it is not used to check them. The body assumes the wall is
-/// centred on its axis and starts at z = 0 (layer elevation not applied).
+/// Straight wall (type 68). VW2019+: start (stored y, x) at 0x9E, end at
+/// 0xAE, one byte, thickness at 0xBF, then three (top, bottom) pairs of
+/// absolute heights from 0xC7 (overall, start, end; equal in almost all
+/// samples). VW2018: start at 0x90, end at 0xA0, thickness 0xB0, heights
+/// from 0xB8. First-floor walls in a sample read top 6550, bottom 3550 under
+/// a layer at 3550. The bounding box of walls is often stale, so it is not
+/// used to check them. The body assumes the wall is centred on its axis and
+/// starts at z = 0; [`wall_bottom`] gives the absolute base.
 pub fn wall_stored(rec: &RawRecord<'_>, format_revision: u32) -> Option<[Geometry; 2]> {
     let d = rec.data;
     let (s, t, h) = if is_2019(format_revision) { (0x9E, 0xBF, 0xC7) } else { (0x90, 0xB0, 0xB8) };
     let (sx, sy, ex, ey) = (f64_at(d, s)?, f64_at(d, s + 8)?, f64_at(d, s + 16)?, f64_at(d, s + 24)?);
-    let (thickness, height) = (f64_at(d, t)?, f64_at(d, h)?);
+    let thickness = f64_at(d, t)?;
+    let height = f64_at(d, h)? - f64_at(d, h + 8)?;
     let len = (ex - sx).hypot(ey - sy);
     if len <= 0.0 || thickness <= 0.0 || height < 0.0 {
         return None;
@@ -507,6 +516,19 @@ mod tests {
         }
         let g = decode_all_stored(&raw(&d), 0x9c0);
         assert!(matches!(&g[1], Geometry::Extrusion { depth, .. } if *depth == 14630.4));
+    }
+
+    #[test]
+    fn wall_height_is_top_minus_bottom() {
+        // First-floor wall in a VW2026 sample: top 6550, bottom 3550.
+        let mut d = vec![0u8; 0x8d1];
+        d[0x19] = WALL;
+        for (o, v) in [(0xAE, 1000.0), (0xBF, 150.0), (0xC7, 6550.0), (0xCF, 3550.0)] {
+            d[o..o + 8].copy_from_slice(&f64::to_le_bytes(v));
+        }
+        let g = decode_all(&raw(&d), 0x9e0);
+        assert!(matches!(&g[1], Geometry::Extrusion { depth, .. } if *depth == 3000.0));
+        assert_eq!(wall_bottom(&raw(&d), 0x9e0), Some(3550.0));
     }
 
     #[test]

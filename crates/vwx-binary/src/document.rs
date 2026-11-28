@@ -273,7 +273,29 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
         }
     }
     build_extrusions(&mut doc, &recs, &object_of, h.format_revision);
+    place_walls(&mut doc, &recs, &object_of, h.format_revision);
     Ok(doc)
+}
+
+/// Wall bases are stored absolute; the model keeps z relative to the layer,
+/// as a translation on the wall.
+fn place_walls(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Option<usize>], rev: u32) {
+    for (i, r) in recs.iter().enumerate() {
+        let (Some(oi), Some(bottom)) = (object_of[i], crate::geometry::wall_bottom(r, rev)) else { continue };
+        if doc.objects[oi].geometry.is_empty() {
+            continue;
+        }
+        let z = bottom - layer_elevation(doc, oi);
+        if z != 0.0 && z.abs() < 1e7 {
+            let mut t = vwx_model::Transform::IDENTITY;
+            t.matrix[2][3] = z;
+            doc.objects[oi].transform = Some(t);
+        }
+    }
+}
+
+fn layer_elevation(doc: &Document, oi: usize) -> f64 {
+    doc.objects[oi].layer.as_ref().and_then(|l| doc.layers.iter().find(|x| &x.name == l)).map_or(0.0, |l| l.elevation)
 }
 
 /// Closed 2D outline of a geometry, if it has one.
@@ -309,8 +331,7 @@ fn build_extrusions(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Opt
         let Some(profile) = doc.objects[ci].geometry.first().and_then(outline) else { continue };
         doc.objects[oi].geometry = vec![Geometry::Extrusion { profile, holes: Vec::new(), depth }];
         // Slab heights are absolute; the model keeps z relative to the layer.
-        let layer_z = doc.objects[oi].layer.as_ref().and_then(|l| doc.layers.iter().find(|x| &x.name == l)).map_or(0.0, |l| l.elevation);
-        let base = base - layer_z;
+        let base = base - layer_elevation(doc, oi);
         if base != 0.0 && doc.objects[oi].transform.is_none() {
             let mut t = vwx_model::Transform::IDENTITY;
             t.matrix[2][3] = base;

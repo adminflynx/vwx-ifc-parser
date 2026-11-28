@@ -168,13 +168,15 @@ qué matriz usan ahí.
 | 0x9E | 0x90 | inicio x, y (`f64`) |
 | 0xAE | 0xA0 | fin x, y |
 | 0xBF | 0xB0 | espesor (en VW2019+ va tras un byte extra, sin alinear) |
-| 0xC7 | 0xB8 | altura; siguen dos alturas más cada 16 bytes, iguales en casi todas las muestras |
+| 0xC7 | 0xB8 | tres pares (z superior, z inferior) absolutos: general, inicio y fin; iguales en casi todas las muestras |
 
 La caja de los muros está a menudo desactualizada, así que no sirve para validar.
 Los muros encadenados comparten puntos (el fin de uno es el inicio del siguiente),
-lo que confirma los campos. El modelo da el eje como `Line` y el cuerpo como
-`Extrusion` centrada en el eje desde z = 0. Falta: tipo de alineación (eje, cara
-izquierda o derecha), cota de base, componentes, aberturas y muros curvos (tipo 89).
+lo que confirma los campos. Los muros de primer piso de floor-plan dan superior
+6550 e inferior 3550 bajo una capa a 3550. El modelo da el eje como `Line` y el
+cuerpo como `Extrusion` centrada en el eje, con altura = superior − inferior y una
+traslación z = inferior − elevación de la capa. Falta: tipo de alineación (eje,
+cara izquierda o derecha), componentes, aberturas y muros curvos (tipo 89).
 En el archivo WallTest los muros no encajan con su caja; falta ver si hay una
 matriz del contenedor (ver 1.9).
 
