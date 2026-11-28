@@ -8,6 +8,9 @@
 //! | Offset | Content |
 //! |--------|---------|
 //! | G      | 4 x f64. Lines: x1, y1, x2, y2. Other objects: bounding box as x max, y min, x min, y max |
+//! | G+0x24 | Oval (type 4): same frame as rectangles, ellipse inscribed in it |
+//! | G+0x28 | Arc (type 6): end x, y; start x, y (G+0x38); centre x, y (G+0x48); start angle and sweep in degrees (G+0x58, G+0x60). 4 bytes earlier in VW2018 |
+//! | G+0x26 | Polyline (type 21): u16 vertex count, 36-byte vertices from G+0x28 (G+0x22 and G+0x24 in VW2018) |
 //! | G+0x26 | Polygon (type 5): u16 vertex count (G+0x22 in VW2018) |
 //! | G+0x28 | Polygon: count x (f64 x, f64 y) (G+0x24 in VW2018) |
 //! | G+0x24 | Rectangle (type 3): corner x, y; direction x, y (G+0x34); side along the direction (G+0x44); side along the perpendicular (y, -x) (G+0x4C). All 4 bytes earlier in VW2018 |
@@ -15,11 +18,16 @@
 //! Coordinates are millimetres in the document's internal units.
 
 use crate::record::RawRecord;
-use vwx_model::Geometry;
+use vwx_model::{Geometry, PathVertex, VertexKind};
 
 pub const LINE: u8 = 2;
 pub const RECTANGLE: u8 = 3;
+pub const OVAL: u8 = 4;
 pub const POLYGON: u8 = 5;
+pub const ARC: u8 = 6;
+pub const POLYLINE: u8 = 21;
+/// Bytes per polyline vertex.
+const PATH_VERTEX_SIZE: usize = 36;
 
 fn f64_at(d: &[u8], o: usize) -> Option<f64> {
     let v = f64::from_le_bytes(d.get(o..o + 8)?.try_into().ok()?);
@@ -56,36 +64,104 @@ fn inside(b: &[f64; 4], x: f64, y: f64) -> bool {
     x >= b[0] - tol && x <= b[2] + tol && y >= b[1] - tol && y <= b[3] + tol
 }
 
-/// Rectangle stored as corner `P` (k), direction `u` (k+0x10), side `a`
-/// along `u` (k+0x20) and side `b` along `(u.y, -u.x)` (k+0x28). The
-/// direction is not always unit length (VW2026 writes (0, 90) for a
-/// vertical side), so it is normalised. Accepted only when the four
-/// corners span the bounding box exactly.
-fn rectangle_at(d: &[u8], b: &[f64; 4], k: usize) -> Option<Geometry> {
-    let (px, py) = (f64_at(d, k)?, f64_at(d, k + 8)?);
-    let (vx, vy) = (f64_at(d, k + 0x10)?, f64_at(d, k + 0x18)?);
-    let (sa, sb) = (f64_at(d, k + 0x20)?, f64_at(d, k + 0x28)?);
-    let n = vx.hypot(vy);
-    if n < 1e-12 {
-        return None;
-    }
-    let (ux, uy) = (vx / n, vy / n);
-    let (wx, wy) = (uy, -ux);
-    let pts = [
-        [px, py],
-        [px + sa * ux, py + sa * uy],
-        [px + sa * ux + sb * wx, py + sa * uy + sb * wy],
-        [px + sb * wx, py + sb * wy],
-    ];
-    let lo = |i: usize| pts.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min);
-    let hi = |i: usize| pts.iter().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max);
-    let tol = 1e-6 * (1.0 + b.iter().map(|v| v.abs()).fold(0.0, f64::max));
-    let fits = [(lo(0), b[0]), (lo(1), b[1]), (hi(0), b[2]), (hi(1), b[3])].iter().all(|(x, y)| (x - y).abs() <= tol);
-    (fits && sa.abs() > 0.0 && sb.abs() > 0.0)
-        .then(|| Geometry::Polyline { points: pts.iter().map(|p| [p[0], p[1], 0.0]).collect(), closed: true })
+fn tolerance(b: &[f64; 4]) -> f64 {
+    1e-6 * (1.0 + b.iter().map(|v| v.abs()).fold(0.0, f64::max))
 }
 
-/// Decodes the geometry of lines, rectangles and polygons. Returns `None`
+/// Box of rectangles and ovals: corner `p` (k), direction `u` (k+0x10),
+/// signed side `a` along `u` (k+0x20) and signed side `b` along
+/// `w = (u.y, -u.x)` (k+0x28). The direction is not always unit length
+/// (VW2026 writes (0, 90) for a vertical side), so it is normalised.
+struct Frame {
+    p: [f64; 2],
+    u: [f64; 2],
+    w: [f64; 2],
+    a: f64,
+    b: f64,
+}
+
+impl Frame {
+    fn read(d: &[u8], k: usize) -> Option<Self> {
+        let (vx, vy) = (f64_at(d, k + 0x10)?, f64_at(d, k + 0x18)?);
+        let n = vx.hypot(vy);
+        let (a, b) = (f64_at(d, k + 0x20)?, f64_at(d, k + 0x28)?);
+        if n < 1e-12 || a == 0.0 || b == 0.0 {
+            return None;
+        }
+        let u = [vx / n, vy / n];
+        Some(Frame { p: [f64_at(d, k)?, f64_at(d, k + 8)?], u, w: [u[1], -u[0]], a, b })
+    }
+
+    /// Point at (s, t) in frame units: p + s*a*u + t*b*w.
+    fn at(&self, s: f64, t: f64) -> [f64; 2] {
+        let (sa, tb) = (s * self.a, t * self.b);
+        [self.p[0] + sa * self.u[0] + tb * self.w[0], self.p[1] + sa * self.u[1] + tb * self.w[1]]
+    }
+
+    fn corners(&self) -> [[f64; 2]; 4] {
+        [self.at(0.0, 0.0), self.at(1.0, 0.0), self.at(1.0, 1.0), self.at(0.0, 1.0)]
+    }
+}
+
+fn spans(pts: &[[f64; 2]], b: &[f64; 4]) -> bool {
+    let lo = |i: usize| pts.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min);
+    let hi = |i: usize| pts.iter().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max);
+    let tol = tolerance(b);
+    [(lo(0), b[0]), (lo(1), b[1]), (hi(0), b[2]), (hi(1), b[3])].iter().all(|(x, y)| (x - y).abs() <= tol)
+}
+
+fn closed(pts: impl IntoIterator<Item = [f64; 2]>) -> Geometry {
+    Geometry::Polyline { points: pts.into_iter().map(|p| [p[0], p[1], 0.0]).collect(), closed: true }
+}
+
+/// Accepted only when the four corners span the bounding box exactly.
+fn rectangle_at(d: &[u8], b: &[f64; 4], k: usize) -> Option<Geometry> {
+    let f = Frame::read(d, k)?;
+    let c = f.corners();
+    spans(&c, b).then(|| closed(c))
+}
+
+/// Segments used to approximate an ellipse.
+const ELLIPSE_SEGMENTS: usize = 64;
+
+/// Ovals use the rectangle frame; the ellipse is inscribed in it. A circle
+/// becomes an [`Geometry::Arc`] of 360 degrees, an ellipse a closed polyline.
+fn oval_at(d: &[u8], b: &[f64; 4], k: usize) -> Option<Geometry> {
+    let f = Frame::read(d, k)?;
+    let (ra, rb) = (f.a.abs() / 2.0, f.b.abs() / 2.0);
+    let c = f.at(0.5, 0.5);
+    let hx = (ra * f.u[0]).hypot(rb * f.w[0]);
+    let hy = (ra * f.u[1]).hypot(rb * f.w[1]);
+    if !spans(&[[c[0] - hx, c[1] - hy], [c[0] + hx, c[1] + hy]], b) {
+        return None;
+    }
+    if (ra - rb).abs() <= tolerance(b) {
+        return Some(Geometry::Arc { center: [c[0], c[1], 0.0], radius: ra, start_deg: 0.0, sweep_deg: 360.0 });
+    }
+    Some(closed((0..ELLIPSE_SEGMENTS).map(|i| {
+        let t = std::f64::consts::TAU * i as f64 / ELLIPSE_SEGMENTS as f64;
+        f.at(0.5 + 0.5 * t.cos(), 0.5 + 0.5 * t.sin())
+    })))
+}
+
+/// Arcs and circles: end point (k), start point (k+0x10), centre (k+0x20),
+/// start angle and sweep in degrees (k+0x30, k+0x38), counter-clockwise.
+/// Both points must lie on the circle and inside the bounding box.
+fn arc_at(d: &[u8], b: &[f64; 4], k: usize) -> Option<Geometry> {
+    let pt = |o: usize| Some([f64_at(d, k + o)?, f64_at(d, k + o + 8)?]);
+    let (end, start, c) = (pt(0)?, pt(0x10)?, pt(0x20)?);
+    let (start_deg, sweep_deg) = (f64_at(d, k + 0x30)?, f64_at(d, k + 0x38)?);
+    let r = (start[0] - c[0]).hypot(start[1] - c[1]);
+    let tol = tolerance(b);
+    let on_circle = ((end[0] - c[0]).hypot(end[1] - c[1]) - r).abs() <= tol;
+    let a = start_deg.to_radians();
+    let start_ok = (c[0] + r * a.cos() - start[0]).abs() <= tol && (c[1] + r * a.sin() - start[1]).abs() <= tol;
+    let fits = inside(b, start[0], start[1]) && inside(b, end[0], end[1]);
+    (r > 0.0 && on_circle && start_ok && fits && sweep_deg.abs() <= 360.0 + 1e-9)
+        .then_some(Geometry::Arc { center: [c[0], c[1], 0.0], radius: r, start_deg, sweep_deg })
+}
+
+/// Decodes the geometry of lines, rectangles, ovals, polygons, arcs and polylines. Returns `None`
 /// for other types or when the data does not pass the consistency checks
 /// (points inside the bounding box, sizes matching).
 pub fn decode(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
@@ -102,6 +178,8 @@ pub fn decode(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
             // lengths. VW2019+ stores them 4 bytes later than VW2018.
             rectangle_at(d, &b, if is_2019(format_revision) { g + 0x24 } else { g + 0x20 })
         }
+        OVAL => oval_at(d, &bbox(rec, g)?, if is_2019(format_revision) { g + 0x24 } else { g + 0x20 }),
+        ARC => arc_at(d, &bbox(rec, g)?, if is_2019(format_revision) { g + 0x28 } else { g + 0x24 }),
         POLYGON => {
             let b = bbox(rec, g)?;
             let (count_at, verts_at) = if is_2019(format_revision) { (g + 0x26, g + 0x28) } else { (g + 0x22, g + 0x24) };
@@ -117,8 +195,42 @@ pub fn decode(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
                 .collect();
             Some(Geometry::Polyline { points: pts?, closed: true })
         }
+        POLYLINE => {
+            let (count_at, verts_at) = if is_2019(format_revision) { (g + 0x26, g + 0x28) } else { (g + 0x22, g + 0x24) };
+            polyline_at(d, count_at, verts_at)
+        }
         _ => None,
     }
+}
+
+/// Polyline (type 21): u16 vertex count, then 36-byte vertices that end the
+/// record exactly: f64 x, f64 y, u8 flags (0x80: the segment from this
+/// vertex is drawn), u8 vertex kind, 2 bytes, f64 arc radius, 8 bytes.
+/// The path is taken as closed when its last vertex starts a drawn segment.
+fn polyline_at(d: &[u8], count_at: usize, verts_at: usize) -> Option<Geometry> {
+    let n = u16::from_le_bytes(d.get(count_at..count_at + 2)?.try_into().ok()?) as usize;
+    if n < 2 || verts_at + n * PATH_VERTEX_SIZE != d.len() {
+        return None;
+    }
+    let mut flags_last = 0;
+    let vertices: Vec<PathVertex> = (0..n)
+        .map(|i| {
+            let k = verts_at + i * PATH_VERTEX_SIZE;
+            flags_last = d[k + 16];
+            Some(PathVertex {
+                point: [f64_at(d, k)?, f64_at(d, k + 8)?],
+                kind: VertexKind::from_code(d[k + 17])?,
+                radius: f64_at(d, k + 20)?,
+                visible: d[k + 16] & 0x80 != 0,
+            })
+        })
+        .collect::<Option<_>>()?;
+    let closed = flags_last & 0x80 != 0;
+    if vertices.iter().all(|v| v.kind == VertexKind::Corner) {
+        return Some(Geometry::Polyline { points: vertices.iter().map(|v| [v.point[0], v.point[1], 0.0]).collect(), closed });
+    }
+    let points = vwx_model::tessellate(&vertices, closed).into_iter().map(|p| [p[0], p[1], 0.0]).collect();
+    Some(Geometry::Path { vertices, closed, points })
 }
 
 #[cfg(test)]
@@ -165,6 +277,60 @@ mod tests {
         let mut bad = d.clone();
         bad[0x68 + 0x44..0x68 + 0x4C].copy_from_slice(&5.0f64.to_le_bytes());
         assert!(decode(&raw(&bad), 0x9e0).is_none());
+    }
+
+    #[test]
+    fn decodes_arcs_and_ovals_from_real_values() {
+        // VW2026 arc: end (44.885, 24.569), start (75, 0), centre (49.92, 0), 0 deg + 101.582 deg.
+        let e = [49.92 + 25.08 * 101.582f64.to_radians().cos(), 25.08 * 101.582f64.to_radians().sin()];
+        let d = rec(ARC, 0x68, &[(0, 75.0), (8, 0.0), (16, e[0]), (24, 25.08), (0x28, e[0]), (0x30, e[1]), (0x38, 75.0), (0x40, 0.0), (0x48, 49.92), (0x50, 0.0), (0x58, 0.0), (0x60, 101.582)], &[]);
+        let Some(Geometry::Arc { center, radius, start_deg, sweep_deg }) = decode(&raw(&d), 0x9e0) else { panic!() };
+        assert_eq!(center, [49.92, 0.0, 0.0]);
+        assert!((radius - 25.08).abs() < 1e-9);
+        assert_eq!((start_deg, sweep_deg), (0.0, 101.582));
+
+        // VW2018 quarter circle: centre (57.15, -457.2), radius 914.4.
+        let d = rec(ARC, 0x60, &[(0, 971.55), (8, -457.2), (16, 57.15), (24, 457.2), (0x24, 57.15), (0x2C, 457.2), (0x34, 971.55), (0x3C, -457.2), (0x44, 57.15), (0x4C, -457.2), (0x54, 0.0), (0x5C, 90.0)], &[]);
+        let Some(Geometry::Arc { radius, .. }) = decode(&raw(&d), 0x9c0) else { panic!() };
+        assert!((radius - 914.4).abs() < 1e-9);
+
+        // Circle drawn as an oval: corner (-76.2, -76.2), direction (0, 1), sides 152.4 and 152.4.
+        let d = rec(OVAL, 0x68, &[(0, 76.2), (8, -76.2), (16, -76.2), (24, 76.2), (0x24, -76.2), (0x2C, -76.2), (0x34, 0.0), (0x3C, 1.0), (0x44, 152.4), (0x4C, 152.4)], &[]);
+        let Some(Geometry::Arc { center, radius, sweep_deg, .. }) = decode(&raw(&d), 0x9e0) else { panic!() };
+        assert!(center[0].abs() < 1e-9 && center[1].abs() < 1e-9 && (radius - 76.2).abs() < 1e-9 && sweep_deg == 360.0);
+
+        // Ellipse 200 x 100 centred on the origin becomes a closed polyline.
+        let d = rec(OVAL, 0x68, &[(0, 100.0), (8, -50.0), (16, -100.0), (24, 50.0), (0x24, -100.0), (0x2C, -50.0), (0x34, 0.0), (0x3C, 1.0), (0x44, 100.0), (0x4C, 200.0)], &[]);
+        let Some(Geometry::Polyline { points, closed }) = decode(&raw(&d), 0x9e0) else { panic!() };
+        assert!(closed && points.len() == ELLIPSE_SEGMENTS);
+        assert!(points.iter().all(|p| (p[0] / 100.0).powi(2) + (p[1] / 50.0).powi(2) - 1.0 < 1e-9));
+    }
+
+    #[test]
+    fn decodes_polyline_with_arc_vertex() {
+        // Record from a VW2026 sample, 4 corners; the second segment hidden.
+        let mut d = vec![0u8; 0x68 + 0x28];
+        d[0x19] = POLYLINE;
+        d[0x68 + 0x26..0x68 + 0x28].copy_from_slice(&4u16.to_le_bytes());
+        for (x, y, flags, kind, r) in [(-19.0, 0.0, 0x80u8, 0u8, 0.0), (-19.0, 2438.4, 0, 0, 0.0), (19.0, 2438.4, 0x80, 3, 25.4), (19.0, 0.0, 0x80, 0, 0.0)] {
+            let mut v = vec![0u8; PATH_VERTEX_SIZE];
+            v[0..8].copy_from_slice(&f64::to_le_bytes(x));
+            v[8..16].copy_from_slice(&f64::to_le_bytes(y));
+            v[16] = flags;
+            v[17] = kind;
+            v[20..28].copy_from_slice(&f64::to_le_bytes(r));
+            d.extend(v);
+        }
+        let Some(Geometry::Path { vertices, closed, points }) = decode(&raw(&d), 0x9e0) else { panic!() };
+        assert!(closed);
+        assert_eq!(vertices[2].kind, VertexKind::Arc);
+        assert!(!vertices[1].visible);
+        assert_eq!(points.len(), 3 + vwx_model::CURVE_SEGMENTS + 1);
+
+        d[0x68 + 0x28 + 2 * PATH_VERTEX_SIZE + 17] = 0;
+        assert!(matches!(decode(&raw(&d), 0x9e0), Some(Geometry::Polyline { closed: true, .. })));
+        d.push(0);
+        assert!(decode(&raw(&d), 0x9e0).is_none());
     }
 
     #[test]

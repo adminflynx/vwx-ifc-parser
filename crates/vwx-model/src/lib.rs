@@ -14,10 +14,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod object_type;
+mod path;
 mod field_type;
 
 pub use field_type::FieldType;
 pub use object_type::ObjectType;
+pub use path::{tessellate, PathVertex, VertexKind, CURVE_SEGMENTS};
 
 /// Version of the JSON dump layout. Bump when the shape changes.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -262,6 +264,9 @@ impl Transform {
 pub enum Geometry {
     Line { start: [f64; 3], end: [f64; 3] },
     Polyline { points: Vec<[f64; 3]>, closed: bool },
+    /// Polyline with curve vertices, as Vectorworks stores it. `points` is
+    /// its tessellation ([`tessellate`]) for consumers that need segments.
+    Path { vertices: Vec<PathVertex>, closed: bool, points: Vec<[f64; 3]> },
     Arc { center: [f64; 3], radius: f64, start_deg: f64, sweep_deg: f64 },
     Extrusion { profile: Vec<[f64; 2]>, #[serde(default)] holes: Vec<Vec<[f64; 2]>>, depth: f64 },
     Mesh { vertices: Vec<[f64; 3]>, faces: Vec<Vec<u32>> },

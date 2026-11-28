@@ -112,7 +112,7 @@ fn record_formats_decode_fields_and_ifc_data_is_found() {
 }
 
 #[test]
-fn lines_rectangles_and_polygons_decode() {
+fn simple_2d_geometry_decodes() {
     use std::collections::BTreeMap;
     // type code -> (objects, with geometry)
     let mut seen: BTreeMap<u16, (usize, usize)> = BTreeMap::new();
@@ -124,7 +124,7 @@ fn lines_rectangles_and_polygons_decode() {
         }
         let c = vwx_binary::Container::parse(&bytes).unwrap();
         let doc = vwx_binary::document::build(&c, None).unwrap();
-        for o in doc.objects.iter().filter(|o| matches!(o.type_code, 2 | 3 | 5)) {
+        for o in doc.objects.iter().filter(|o| matches!(o.type_code, 2..=6 | 21)) {
             let e = seen.entry(o.type_code).or_default();
             e.0 += 1;
             e.1 += usize::from(!o.geometry.is_empty());
@@ -137,4 +137,6 @@ fn lines_rectangles_and_polygons_decode() {
     assert!(ratio(2).is_none_or(|r| r > 0.99), "lines: {seen:?}");
     assert!(ratio(5).is_none_or(|r| r > 0.8), "polygons: {seen:?}");
     assert!(ratio(3).is_none_or(|r| r > 0.5), "rectangles: {seen:?}");
+    assert!(ratio(6).is_none_or(|r| r > 0.9), "arcs: {seen:?}");
+    assert!(ratio(21).is_none_or(|r| r > 0.95), "polylines: {seen:?}");
 }
