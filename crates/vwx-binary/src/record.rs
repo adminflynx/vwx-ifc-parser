@@ -10,6 +10,8 @@
 //! | 0x19   | u8   | Object type, same numbering as VectorScript `GetTypeN` (3 rectangle, 31 layer, 47 record format, 48 record, 94 class...) |
 //! | 0x1A   | u8   | Index within the type for some types (classes, record formats) |
 //! | 0x1F   | u8   | Flags (0x40, 0x41, 0x48, 0xC0 seen) |
+//! | 0x20   | u16  | Class index (name table) on drawable objects |
+//! | 0x26   | u64  | Reference to the container list (saved memory address) |
 //!
 //! Type 76 records carry a FourCC tag at 0x50 (plug-in / auxiliary user data,
 //! e.g. `TDMD`, `NCLS`). Records with type 0 and length 0x58 look like list

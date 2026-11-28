@@ -54,6 +54,8 @@ El cuerpo descomprimido es una secuencia plana de registros que lo cubre exactam
 | 0x19 | u8 | **Tipo de objeto**, misma numeración que `GetTypeN` |
 | 0x1A | u8 | Índice dentro del tipo (clases, formatos de registro) |
 | 0x1F | u8 | Banderas (0x40, 0x41, 0x48, 0xC0) |
+| 0x20 | u16 | Índice de clase (tabla de nombres) en objetos dibujables |
+| 0x26 | u64 | Referencia a la lista contenedora (dirección de memoria al guardar) |
 
 Tipos vistos y confirmados por su contenido: 2 línea, 3 rectángulo, 5 polígono,
 6 arco, 11 grupo, 16 definición de símbolo, 21 polilínea, 24 extrusión, 31 capa,

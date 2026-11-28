@@ -71,6 +71,11 @@ pub fn name_index(r: &RawRecord<'_>) -> u32 {
     u32::from_le_bytes(r.data[0x1A..0x1E].try_into().unwrap())
 }
 
+/// Class index of a drawable object, u16 at 0x20 (an index into the name table).
+pub fn class_index(r: &RawRecord<'_>) -> u32 {
+    u16::from_le_bytes([r.data[0x20], r.data[0x21]]) as u32
+}
+
 /// Some records (layers) carry their own name at the end:
 /// `u32 byte_len, UTF-16LE name, zero padding`.
 pub fn trailing_name(r: &RawRecord<'_>) -> Option<String> {
@@ -215,7 +220,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                     type_code: r.type_code as u16,
                     name: names.get(name_index(r)).map(str::to_string),
                     layer: layer_of[i].clone(),
-                    class: None,
+                    class: names.get(class_index(r)).map(str::to_string),
                     parent: parent_obj,
                     plugin_name: None,
                     parameters: Default::default(),
