@@ -156,9 +156,13 @@ fn three_point_arc(s: [f64; 2], m: [f64; 2], e: [f64; 2]) -> Vec<[f64; 2]> {
     }
     let steps = 2 * CURVE_SEGMENTS;
     (0..=steps)
-        .map(|k| {
-            let a = a0 + sweep * k as f64 / steps as f64;
-            [cx + r * a.cos(), cy + r * a.sin()]
+        .map(|k| match k {
+            0 => s,
+            k if k == steps => e,
+            _ => {
+                let a = a0 + sweep * k as f64 / steps as f64;
+                [cx + r * a.cos(), cy + r * a.sin()]
+            }
         })
         .collect()
 }
@@ -195,10 +199,15 @@ fn fillet(p: [f64; 2], c: [f64; 2], n: [f64; 2], radius: f64, share_p: f64, shar
         sweep += std::f64::consts::TAU;
     }
     a2 = a1 + sweep;
+    // Exact tangent points at both ends; trigonometry only in between.
     (0..=CURVE_SEGMENTS)
-        .map(|k| {
-            let a = a1 + (a2 - a1) * k as f64 / CURVE_SEGMENTS as f64;
-            [center[0] + r * a.cos(), center[1] + r * a.sin()]
+        .map(|k| match k {
+            0 => t1,
+            CURVE_SEGMENTS => t2,
+            _ => {
+                let a = a1 + (a2 - a1) * k as f64 / CURVE_SEGMENTS as f64;
+                [center[0] + r * a.cos(), center[1] + r * a.sin()]
+            }
         })
         .collect()
 }
@@ -227,9 +236,8 @@ mod tests {
             vx(0.0, 10.0, VertexKind::Corner, 0.0),
         ];
         let pts = tessellate(&v, true);
-        assert_eq!(pts[1], [8.0, 0.0]);
-        let last_arc = pts[1 + CURVE_SEGMENTS];
-        assert!((last_arc[0] - 10.0).abs() < 1e-9 && (last_arc[1] - 2.0).abs() < 1e-9);
+        assert!(dist(pts[1], [8.0, 0.0]) < 1e-9);
+        assert!(dist(pts[1 + CURVE_SEGMENTS], [10.0, 2.0]) < 1e-9);
         // Every arc point is 2 from the centre (8, 2).
         assert!(pts[1..=1 + CURVE_SEGMENTS].iter().all(|p| (dist(*p, [8.0, 2.0]) - 2.0).abs() < 1e-9));
     }
