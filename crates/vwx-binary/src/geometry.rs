@@ -37,6 +37,9 @@ pub const OVAL: u8 = 4;
 pub const POLYGON: u8 = 5;
 pub const ARC: u8 = 6;
 pub const POLYLINE: u8 = 21;
+pub const POLYGON_3D: u8 = 25;
+pub const MESH: u8 = 40;
+pub const MESH_FACE: u8 = 41;
 pub const WALL: u8 = 68;
 pub const SYMBOL_INSTANCE: u8 = 15;
 pub const EXTRUDE: u8 = 24;
@@ -198,7 +201,74 @@ pub fn wall_bottom(rec: &RawRecord<'_>, format_revision: u32) -> Option<f64> {
 /// Geometry of lines, rectangles, ovals, polygons, arcs and polylines in
 /// plan coordinates (see the module docs).
 pub fn decode(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
+    match rec.type_code {
+        POLYGON_3D => return polygon_3d(rec, format_revision),
+        MESH => return mesh_vertices(rec, format_revision),
+        _ => {}
+    }
     decode_stored(rec, format_revision).map(to_plan)
+}
+
+/// Mesh (type 40) vertices: u32 count at 0xD0 (0xC4 in VW2018), then
+/// 28-byte vertices (f64 x, y, z and 4 bytes) that end the record. The faces
+/// are child records of type 41, see [`mesh_face`].
+fn mesh_vertices(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
+    let d = rec.data;
+    let at = if is_2019(format_revision) { 0xD0 } else { 0xC4 };
+    let n = u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?) as usize;
+    if at + 4 + 28 * n != d.len() {
+        return None;
+    }
+    let vertices = (0..n)
+        .map(|i| {
+            let k = at + 4 + 28 * i;
+            Some([f64_at(d, k)?, f64_at(d, k + 8)?, f64_at(d, k + 16)?])
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Geometry::Mesh { vertices, faces: Vec::new() })
+}
+
+/// Mesh face (type 41): N one-based u32 vertex indices that end the record.
+/// N is the u16 just before them (VW2019+) or at 0x82 (VW2018). Returned
+/// zero-based.
+pub fn mesh_face(rec: &RawRecord<'_>, format_revision: u32) -> Option<Vec<u32>> {
+    if rec.type_code != MESH_FACE {
+        return None;
+    }
+    let d = rec.data;
+    let fits = |n: usize| {
+        let Some(start) = d.len().checked_sub(4 * n) else { return false };
+        let at = if is_2019(format_revision) { start.wrapping_sub(2) } else { 0x82 };
+        d.get(at..at + 2).is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) as usize == n)
+    };
+    let n = (3..=d.len().saturating_sub(0x80) / 4).find(|&n| fits(n))?;
+    let start = d.len() - 4 * n;
+    (0..n)
+        .map(|i| u32::from_le_bytes(d[start + 4 * i..start + 4 * i + 4].try_into().unwrap()).checked_sub(1))
+        .collect()
+}
+
+/// 3D polygon (type 25): its vertices, plain (x, y, z) triples like all 3D
+/// data, are the last 24 x N bytes of the record. N is the u16 just before
+/// them (VW2019+) or at 0x82 (VW2018). 40 of 42 VW2022 samples fit their
+/// stored plan box exactly; the rest sit in a parent frame.
+fn polygon_3d(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
+    let d = rec.data;
+    let count = |n: usize| -> bool {
+        let Some(start) = d.len().checked_sub(24 * n) else { return false };
+        if is_2019(format_revision) {
+            start >= 2 && d.get(start - 2..start).is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) as usize == n)
+        } else {
+            d.get(0x82..0x84).is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) as usize == n)
+        }
+    };
+    let max = d.len().saturating_sub(0x90) / 24;
+    let n = (3..=max).find(|&n| count(n))?;
+    let start = d.len() - 24 * n;
+    let points = (0..n)
+        .map(|i| Some([f64_at(d, start + 24 * i)?, f64_at(d, start + 24 * i + 8)?, f64_at(d, start + 24 * i + 16)?]))
+        .collect::<Option<Vec<_>>>()?;
+    Some(Geometry::Polyline { points, closed: true })
 }
 
 fn swap(p: [f64; 3]) -> [f64; 3] {
@@ -529,6 +599,44 @@ mod tests {
         let g = decode_all(&raw(&d), 0x9e0);
         assert!(matches!(&g[1], Geometry::Extrusion { depth, .. } if *depth == 3000.0));
         assert_eq!(wall_bottom(&raw(&d), 0x9e0), Some(3550.0));
+    }
+
+    #[test]
+    fn decodes_mesh_vertices_and_faces() {
+        let mut d = vec![0u8; 0xd0];
+        d[0x19] = MESH;
+        d.extend(2u32.to_le_bytes());
+        for v in [[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]] {
+            for c in v {
+                d.extend(f64::to_le_bytes(c));
+            }
+            d.extend([0u8; 4]);
+        }
+        let Some(Geometry::Mesh { vertices, .. }) = decode(&raw(&d), 0x9e0) else { panic!() };
+        assert_eq!(vertices[1], [1.0, 2.0, 3.0]);
+
+        // VW2026 face record: u16 count, then one-based u32 indices at the end.
+        let mut f = vec![0u8; 0xcc];
+        f[0x19] = MESH_FACE;
+        f.extend(3u16.to_le_bytes());
+        for i in [1u32, 2, 3] {
+            f.extend(i.to_le_bytes());
+        }
+        assert_eq!(mesh_face(&raw(&f), 0x9e0), Some(vec![0, 1, 2]));
+    }
+
+    #[test]
+    fn decodes_polygon_3d() {
+        // VW2022 layout: u16 count just before the (x, y, z) vertices at the end.
+        let mut d = vec![0u8; 0xd2];
+        d[0x19] = POLYGON_3D;
+        d[0xd0..0xd2].copy_from_slice(&3u16.to_le_bytes());
+        for v in [0.0, 0.0, 0.0, 1000.0, 0.0, 0.0, 1000.0, 0.0, 2500.0] {
+            d.extend(f64::to_le_bytes(v));
+        }
+        let Some(Geometry::Polyline { points, closed }) = decode(&raw(&d), 0x9e0) else { panic!() };
+        assert!(closed);
+        assert_eq!(points[2], [1000.0, 0.0, 2500.0]);
     }
 
     #[test]

@@ -124,10 +124,14 @@ fn simple_2d_geometry_decodes() {
         }
         let c = vwx_binary::Container::parse(&bytes).unwrap();
         let doc = vwx_binary::document::build(&c, None).unwrap();
-        for o in doc.objects.iter().filter(|o| matches!(o.type_code, 2..=6 | 21 | 24 | 68 | 71)) {
+        for o in doc.objects.iter().filter(|o| matches!(o.type_code, 2..=6 | 21 | 24 | 25 | 40 | 68 | 71)) {
             let e = seen.entry(o.type_code).or_default();
             e.0 += 1;
-            e.1 += usize::from(!o.geometry.is_empty());
+            let ok = match o.geometry.first() {
+                Some(vwx_model::Geometry::Mesh { faces, .. }) => !faces.is_empty(),
+                g => g.is_some(),
+            };
+            e.1 += usize::from(ok);
         }
     }
     eprintln!("decoded geometry (type: decoded/total): {seen:?}");
@@ -142,6 +146,8 @@ fn simple_2d_geometry_decodes() {
     assert!(ratio(68).is_none_or(|r| r > 0.9), "walls: {seen:?}");
     assert!(ratio(24).is_none_or(|r| r > 0.75), "extrusions: {seen:?}");
     assert!(ratio(71).is_none_or(|r| r > 0.8), "slabs: {seen:?}");
+    assert!(ratio(25).is_none_or(|r| r > 0.8), "3D polygons: {seen:?}");
+    assert!(ratio(40).is_none_or(|r| r > 0.8), "meshes: {seen:?}");
 }
 
 /// Plan box of an extrusion in its parent's frame (own transform only):

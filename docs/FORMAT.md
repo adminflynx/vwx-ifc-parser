@@ -243,6 +243,19 @@ hijo 2D, como en las extrusiones; el modelo da una `Extrusion` con una traslaci�
 relativa a la capa. Cada losa trae además un grupo y un sólido CSG hijos (parece la
 representación 3D calculada). Corpus: 121/121, todas con su `IfcSlab` del Data Manager.
 
+### 1.11 Polígonos 3D (25), mallas (40) y caras de malla (41)
+
+Coordenadas 3D en marco normal (x, y, z), sin el cambio de ejes de lo 2D.
+
+- **Polígono 3D (25):** los vértices son los últimos 24·N bytes del registro
+  (tres `f64` cada uno). N es el `u16` justo antes de ellos en VW2019+ y el `u16`
+  en 0x82 en VW2018. Corpus: 108/113 (los 5 restantes son registros truncados).
+- **Malla (40):** `u32` con el número de vértices en 0xD0 (0xC4 en VW2018), seguido
+  de vértices de 28 bytes (tres `f64` y 4 bytes de banderas) que cierran el registro.
+- **Cara de malla (41):** hijos de la malla. Índices `u32` con base 1 al final del
+  registro; la cuenta es el `u16` previo (VW2019+) o el de 0x82 (VW2018). El modelo
+  junta las caras en la `Mesh` del ancestro. Corpus: 55/55 mallas con caras.
+
 ## 2. Modelo de datos conocido (por el SDK, no por el binario)
 
 Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
@@ -290,6 +303,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-28 | 67 públicos de GitHub | Polígonos 3D (108/113), mallas con vértices y caras (55/55). |
 | 2026-11-28 | (ninguno aún) | Investigación pública: no existe especificación ni parser abierto. Solo la firma en el offset 14. |
 | 2026-11-28 | 67 públicos de GitHub | Inicio del bloque de valores de registros corregido (P+6+N); parámetros y nombre de los plug-ins (8364/8528). |
 | 2026-11-28 | 67 públicos de GitHub | Losas: perfil, espesor y cota inferior absoluta (121/121). |

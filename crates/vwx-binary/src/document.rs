@@ -267,6 +267,14 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                 let Some(values) = fmt.values(r) else { continue };
                 attach_record(obj, fmt_name, plugin_formats.contains(&idx), values);
             }
+            _ if r.type_code == crate::geometry::MESH_FACE => {
+                let (Some(oi), Some(face)) = (model_ancestor(i, &object_of), crate::geometry::mesh_face(r, h.format_revision)) else { continue };
+                if let Some(Geometry::Mesh { vertices, faces }) = doc.objects[oi].geometry.first_mut() {
+                    if face.iter().all(|&k| (k as usize) < vertices.len()) {
+                        faces.push(face);
+                    }
+                }
+            }
             t if is_model_object(t) => {
                 let parent_obj = model_ancestor(i, &object_of).map(|p| doc.objects[p].id.clone());
                 if let (None, Some(sd)) = (&parent_obj, symdef_of[i]) {
