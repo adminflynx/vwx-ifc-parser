@@ -29,13 +29,16 @@
 //! and extrusion profiles only fit their bounding box after the swap.
 
 use crate::record::RawRecord;
-use vwx_model::{Geometry, PathVertex, Transform, VertexKind};
+use vwx_model::{Geometry, PathVertex, TextHorizontal, TextVertical, Transform, VertexKind};
 
 pub const LINE: u8 = 2;
 pub const RECTANGLE: u8 = 3;
 pub const OVAL: u8 = 4;
 pub const POLYGON: u8 = 5;
 pub const ARC: u8 = 6;
+pub const LOCUS_3D: u8 = 9;
+pub const TEXT: u8 = 10;
+pub const LOCUS_2D: u8 = 17;
 pub const POLYLINE: u8 = 21;
 pub const POLYGON_3D: u8 = 25;
 pub const MESH: u8 = 40;
@@ -235,10 +238,72 @@ pub fn profile(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
 pub fn decode(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
     match rec.type_code {
         POLYGON_3D => return polygon_3d(rec, format_revision),
+        TEXT => return text(rec, format_revision),
+        LOCUS_3D => {
+            // Plain (x, y, z), ending the record.
+            let d = rec.data;
+            let at = d.len().checked_sub(24)?;
+            return Some(Geometry::Point { position: [f64_at(d, at)?, f64_at(d, at + 8)?, f64_at(d, at + 16)?] });
+        }
+        LOCUS_2D => {
+            // Stored (y, x) at the geometry offset, ending the record.
+            let (d, g) = (rec.data, geometry_offset(format_revision));
+            (d.len() == g + 16).then_some(())?;
+            return Some(Geometry::Point { position: [f64_at(d, g + 8)?, f64_at(d, g)?, 0.0] });
+        }
         MESH => return mesh_vertices(rec, format_revision),
         _ => {}
     }
     decode_stored(rec, format_revision).map(to_plan)
+}
+
+/// Text (type 10), VW2019+ offsets (VW2018: 0xC less): u16 character count
+/// at 0xA6, anchor (stored y, x) at 0xA8, direction (stored y, x) at 0xB8,
+/// vertical and horizontal alignment bytes at 0xE8 and 0xE9, f64 font size in
+/// points at 0x108 (VW2018: u16 at 0xFC). The UTF-16 text ends the record;
+/// `\r` separates lines.
+fn text(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
+    let d = rec.data;
+    let new = is_2019(format_revision);
+    let at = |o: usize| if new { o } else { o - 0xC };
+    let n = u16::from_le_bytes(d.get(at(0xA6)..at(0xA6) + 2)?.try_into().ok()?) as usize;
+    let start = d.len().checked_sub(2 * n)?;
+    if n == 0 || start < at(0xF0) {
+        return None;
+    }
+    let text = String::from_utf16(&crate::utf16le_units(&d[start..])).ok()?;
+    if !text.chars().all(|c| !c.is_control() || matches!(c, '\r' | '\n' | '\t')) {
+        return None;
+    }
+    let (py, px) = (f64_at(d, at(0xA8))?, f64_at(d, at(0xB0))?);
+    let (dy, dx) = (f64_at(d, at(0xB8))?, f64_at(d, at(0xC0))?);
+    let size = if new {
+        f64_at(d, 0x108)
+    } else {
+        d.get(0xFC..0xFE).map(|b| u16::from_le_bytes([b[0], b[1]]) as f64)
+    };
+    let vertical = match d[at(0xE8)] {
+        1 => Some(TextVertical::Top),
+        2 => Some(TextVertical::TopBaseline),
+        3 => Some(TextVertical::Center),
+        4 => Some(TextVertical::BottomBaseline),
+        5 => Some(TextVertical::Bottom),
+        _ => None,
+    };
+    let horizontal = match d[at(0xE9)] {
+        1 => Some(TextHorizontal::Left),
+        2 => Some(TextHorizontal::Center),
+        3 => Some(TextHorizontal::Right),
+        _ => None,
+    };
+    Some(Geometry::Text {
+        text: text.replace("\r\n", "\n").replace('\r', "\n"),
+        position: [px, py, 0.0],
+        angle_deg: if dx == 0.0 && dy == 0.0 { 0.0 } else { dy.atan2(dx).to_degrees() },
+        size_pt: size.filter(|s| *s > 0.0 && *s < 10_000.0),
+        horizontal,
+        vertical,
+    })
 }
 
 /// Mesh (type 40) vertices: u32 count at 0xD0 (0xC4 in VW2018), then
@@ -340,7 +405,7 @@ pub fn to_plan(g: Geometry) -> Geometry {
             depth,
         },
         Geometry::Mesh { vertices, faces } => Geometry::Mesh { vertices: vertices.into_iter().map(swap).collect(), faces },
-        b @ Geometry::Boolean { .. } => b,
+        g @ (Geometry::Boolean { .. } | Geometry::Point { .. } | Geometry::Text { .. }) => g,
     }
 }
 
@@ -585,6 +650,33 @@ mod tests {
         // ...but read as a profile, where the box is in another frame.
         let Some(Geometry::Polyline { points, .. }) = profile(&raw(&bad), 0x9e0) else { panic!() };
         assert_eq!(points.len(), 4);
+    }
+
+    #[test]
+    fn decodes_text_and_loci() {
+        // VW2026 sample "Title": anchor (stored y, x) (0, 19.05), bottom-left, 17 pt.
+        let mut d = vec![0u8; 0x164];
+        d[0x19] = TEXT;
+        d[0xA6] = 5;
+        for (o, v) in [(0xA8, 0.0), (0xB0, 19.05), (0xB8, 0.0), (0xC0, 1.0), (0x108, 17.0)] {
+            d[o..o + 8].copy_from_slice(&f64::to_le_bytes(v));
+        }
+        d[0xE8] = 5;
+        d[0xE9] = 1;
+        d.extend("Title".encode_utf16().flat_map(u16::to_le_bytes));
+        let Some(Geometry::Text { text, position, angle_deg, size_pt, horizontal, vertical }) = decode(&raw(&d), 0x9e0) else { panic!() };
+        assert_eq!((text.as_str(), position, angle_deg, size_pt), ("Title", [19.05, 0.0, 0.0], 0.0, Some(17.0)));
+        assert_eq!((horizontal, vertical), (Some(TextHorizontal::Left), Some(TextVertical::Bottom)));
+
+        // 2D locus: stored (y, x) ending the record; 3D locus: plain (x, y, z).
+        let mut d = vec![0u8; 0x68];
+        d[0x19] = LOCUS_2D;
+        d.extend(f64::to_le_bytes(-2250.0));
+        d.extend(f64::to_le_bytes(3750.0));
+        assert_eq!(decode(&raw(&d), 0x9e0), Some(Geometry::Point { position: [3750.0, -2250.0, 0.0] }));
+        d[0x19] = LOCUS_3D;
+        d.extend(f64::to_le_bytes(5.0));
+        assert_eq!(decode(&raw(&d), 0x9e0), Some(Geometry::Point { position: [-2250.0, 3750.0, 5.0] }));
     }
 
     #[test]

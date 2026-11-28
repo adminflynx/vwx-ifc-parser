@@ -290,6 +290,40 @@ pub enum Geometry {
     /// keep their own geometry and transform, relative to this object, and
     /// should not be exported on their own (`IfcBooleanResult`).
     Boolean { operation: BooleanOp, operands: Vec<String> },
+    /// 2D or 3D locus (types 17 and 9).
+    Point { position: [f64; 3] },
+    /// Text block (type 10). `position` is the anchor named by the two
+    /// alignments; `angle_deg` is counter-clockwise from the x axis; lines are
+    /// separated by `\n`. `size_pt` is the font size in points (paper size).
+    Text {
+        text: String,
+        position: [f64; 3],
+        angle_deg: f64,
+        #[serde(default)]
+        size_pt: Option<f64>,
+        #[serde(default)]
+        horizontal: Option<TextHorizontal>,
+        #[serde(default)]
+        vertical: Option<TextVertical>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TextHorizontal {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TextVertical {
+    Top,
+    TopBaseline,
+    Center,
+    BottomBaseline,
+    Bottom,
 }
 
 /// Operation of a CSG solid.

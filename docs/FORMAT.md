@@ -280,6 +280,19 @@ Coordenadas 3D en marco normal (x, y, z), sin el cambio de ejes de lo 2D.
   perfil de una extrusión está en el marco local pero su caja no, así que el perfil
   se lee sin la comprobación de caja. Extrusiones con perfil: 2296/2321.
 
+### 1.13 Texto (10) y loci (17, 9)
+
+- **Locus 2D (17):** punto guardado (y, x) en el offset de geometría; el registro
+  termina ahí (0x68 + 16 bytes en VW2019+). Corpus: 38061/38061.
+- **Locus 3D (9):** (x, y, z) normal en los últimos 24 bytes. Corpus: 3552/3552.
+- **Texto (10)**, offsets VW2019+ (VW2018: 0xC menos): `u16` número de caracteres
+  en 0xA6; ancla (y, x) en 0xA8; dirección (y, x) en 0xB8; byte de alineación
+  vertical en 0xE8 (1 arriba, 2 línea base superior, 3 centro, 4 línea base
+  inferior, 5 abajo) y horizontal en 0xE9 (1 izquierda, 2 centro, 3 derecha);
+  tamaño en puntos `f64` en 0x108 (VW2018: `u16` entero en 0xFC). El texto UTF-16
+  cierra el registro, con `\r` entre líneas. Las alineaciones se confirmaron con
+  la posición del ancla dentro de la caja. Corpus: 46868/46868.
+
 ## 2. Modelo de datos conocido (por el SDK, no por el binario)
 
 Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
@@ -330,6 +343,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-28 | 67 públicos de GitHub | Texto (contenido, ancla, giro, alineación, tamaño) y loci 2D/3D, todos decodificados. |
 | 2026-11-28 | 67 públicos de GitHub | Sólidos CSG: operación y operandos (202/209); caché 114 con alambre y Parasolid XT; perfiles fuera de caja (2296/2321 extrusiones). |
 | 2026-11-28 | 67 públicos de GitHub | Polígonos 3D (108/113), mallas con vértices y caras (55/55). |
 | 2026-11-28 | (ninguno aún) | Investigación pública: no existe especificación ni parser abierto. Solo la firma en el offset 14. |
