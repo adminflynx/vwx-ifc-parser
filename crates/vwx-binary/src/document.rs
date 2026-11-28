@@ -1,9 +1,9 @@
 //! Builds a [`vwx_model::Document`] from the decoded records.
 //!
-//! What is filled today: source info, layers (with names), classes and
-//! record formats (names), and one [`vwx_model::Object`] per drawable or BIM
-//! record with its type, name and layer. Geometry, record values and IFC
-//! data are not decoded yet.
+//! What is filled today: source info, layers (with names), classes, record
+//! formats with their fields, and one [`vwx_model::Object`] per drawable or
+//! BIM record with its type, name, layer, class, parent, attached records,
+//! IFC data and, for lines, rectangles and polygons, 2D geometry.
 
 use crate::container::Container;
 use crate::names::NameTable;
@@ -228,7 +228,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                     ifc: None,
                     symbol: None,
                     transform: None,
-                    geometry: Vec::new(),
+                    geometry: crate::geometry::decode(r, h.format_revision).into_iter().collect(),
                 });
             }
             _ => {}

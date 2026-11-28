@@ -110,3 +110,31 @@ fn record_formats_decode_fields_and_ifc_data_is_found() {
         assert!(ifc_objects > 0);
     }
 }
+
+#[test]
+fn lines_rectangles_and_polygons_decode() {
+    use std::collections::BTreeMap;
+    // type code -> (objects, with geometry)
+    let mut seen: BTreeMap<u16, (usize, usize)> = BTreeMap::new();
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(h) = Header::parse(&bytes) else { continue };
+        if h.app_version.0 < 23 {
+            continue;
+        }
+        let c = vwx_binary::Container::parse(&bytes).unwrap();
+        let doc = vwx_binary::document::build(&c, None).unwrap();
+        for o in doc.objects.iter().filter(|o| matches!(o.type_code, 2 | 3 | 5)) {
+            let e = seen.entry(o.type_code).or_default();
+            e.0 += 1;
+            e.1 += usize::from(!o.geometry.is_empty());
+        }
+    }
+    eprintln!("decoded geometry (type: decoded/total): {seen:?}");
+    let ratio = |t: u16| seen.get(&t).map(|&(n, ok)| ok as f64 / n as f64);
+    // Lines always decode. Rectangles and polygons on a 3D working plane
+    // (2D/3D hybrid files) use another layout and are still skipped.
+    assert!(ratio(2).is_none_or(|r| r > 0.99), "lines: {seen:?}");
+    assert!(ratio(5).is_none_or(|r| r > 0.8), "polygons: {seen:?}");
+    assert!(ratio(3).is_none_or(|r| r > 0.5), "rectangles: {seen:?}");
+}

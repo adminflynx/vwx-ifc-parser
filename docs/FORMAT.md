@@ -116,6 +116,28 @@ registro de tipo 0 y longitud 0x58 que repite esa referencia. Así se reconstruy
 el árbol: capa → objetos → registros adjuntos (`document::parents`). Las puertas
 aparecen como hijos del muro que las contiene.
 
+### 1.7 Geometría 2D (líneas, rectángulos, polígonos)
+
+Después del bloque de atributos, los objetos dibujables guardan su extensión en
+`G` = 0x68 (revisión de formato 0x9d4, VW2019, en adelante) o 0x60 (formato 2018,
+0x9c0). Lo que cuenta es la **revisión de formato**, no la versión que guardó: un
+VW2022 que exporta a formato 2018 escribe la disposición vieja. Todo en `f64`, en mm.
+
+| Desde G | Contenido |
+|---|---|
+| +0x00 | Línea (2): x1, y1, x2, y2. Otros: caja como x máx, y mín, x mín, y máx |
+| +0x24 | Rectángulo (3): esquina x, y; dirección x, y (+0x34); lado a lo largo de la dirección (+0x44); lado a lo largo de la perpendicular (y, −x) (+0x4C). En formato 2018, 4 bytes antes |
+| +0x26 | Polígono (5): u16 número de vértices; vértices (x, y) desde +0x28. En formato 2018, +0x22 y +0x24 |
+
+La dirección del rectángulo no siempre es unitaria (VW2026 escribe (0, 90) para un
+lado vertical), así que se normaliza. Los lados llevan signo. Cada decodificación se
+valida contra la caja: las cuatro esquinas o todos los vértices deben caer en ella.
+
+Corpus: líneas 13204/13204, rectángulos 1940/2814, polígonos 4055/4491. Casi todos
+los rectángulos fallidos están en un archivo híbrido 2D/3D (Payne, VW2018): la
+esquina y la caja no coinciden, probablemente porque el objeto está en un plano de
+trabajo 3D cuya matriz se guarda en otro lugar.
+
 ## 2. Modelo de datos conocido (por el SDK, no por el binario)
 
 Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
@@ -164,6 +186,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
 | 2026-11-28 | (ninguno aún) | Investigación pública: no existe especificación ni parser abierto. Solo la firma en el offset 14. |
+| 2026-11-28 | 67 públicos de GitHub | Geometría 2D: líneas, rectángulos (también rotados) y polígonos; disposición según la revisión de formato. |
 | 2026-11-28 | 67 públicos de GitHub | Formatos de registro, valores, IFC (`NNA_*`) y árbol por referencias de contenedor. |
 | 2026-11-28 | 67 públicos de GitHub | Tabla de nombres (tipo 55) y nombres de capa al final del registro. |
 | 2026-11-28 | 67 públicos de GitHub | Cabecera big-endian decodificada; tamaño del prefijo = revisión de formato; cuerpo Snappy en trozos desde VW2021; registros con longitud y tipo `GetTypeN` en 0x19. |

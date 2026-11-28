@@ -9,6 +9,7 @@
 pub mod container;
 pub mod diff;
 pub mod document;
+pub mod geometry;
 pub mod header;
 pub mod hexdump;
 pub mod names;
