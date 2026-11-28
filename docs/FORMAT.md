@@ -118,6 +118,16 @@ aparecen como hijos del muro que las contiene.
 
 ### 1.7 Geometría 2D (líneas, rectángulos, óvalos, arcos, polígonos, polilíneas)
 
+**Importante:** los puntos 2D se guardan como **(y, x)** y las cajas como
+(arriba, izquierda, abajo, derecha), el orden de `Point` y `Rect` de QuickDraw
+heredado de MiniCAD. Los ángulos de los arcos van en sentido horario desde el norte.
+En las tablas de esta sección el primer valor de cada par se llama "x" por
+comodidad (es el orden guardado); `geometry::decode` ya entrega coordenadas de
+planta (x este, y norte, ángulos antihorarios desde el este). Las matrices 3D, en
+cambio, van en (x, y, z) normales. Prueba: la traslación 3D de los objetos plug-in
+cae en el centro de su caja leída como (arriba, izquierda, abajo, derecha), y 1627
+de 1820 extrusiones encajan en su caja solo con el intercambio (ver 1.9).
+
 Después del bloque de atributos, los objetos dibujables guardan su extensión en
 `G` = 0x68 (revisión de formato 0x9d4, VW2019, en adelante) o 0x60 (formato 2018,
 0x9c0). Lo que cuenta es la **revisión de formato**, no la versión que guardó: un
@@ -147,9 +157,9 @@ valida contra la caja: las cuatro esquinas o todos los vértices deben caer en e
 
 Corpus: líneas 13204/13204, rectángulos 1940/2814, polígonos 4055/4491, arcos
 111229/112580, polilíneas 26184/26184. Casi todos los rectángulos fallidos están en
-un archivo híbrido 2D/3D (Payne, VW2018) y en SkatePark2: los puntos están en
-coordenadas locales y la caja en coordenadas del dibujo, así que hay una matriz
-(plano de trabajo 3D o similar) guardada en otro lugar. Pendiente encontrarla.
+un archivo híbrido 2D/3D (Payne, VW2018) y en SkatePark2: los puntos están en el
+sistema local de un objeto padre (ver 1.9) y la caja no coincide; pendiente ver
+qué matriz usan ahí.
 
 ### 1.8 Muros rectos (tipo 68)
 
@@ -165,8 +175,33 @@ Los muros encadenados comparten puntos (el fin de uno es el inicio del siguiente
 lo que confirma los campos. El modelo da el eje como `Line` y el cuerpo como
 `Extrusion` centrada en el eje desde z = 0. Falta: tipo de alineación (eje, cara
 izquierda o derecha), cota de base, componentes, aberturas y muros curvos (tipo 89).
-En el archivo WallTest los muros están en coordenadas locales (como los objetos 2D
-de 1.7), así que hace falta la matriz del contenedor.
+En el archivo WallTest los muros no encajan con su caja; falta ver si hay una
+matriz del contenedor (ver 1.9).
+
+### 1.9 Matrices y extrusiones (tipo 24)
+
+Algunos objetos guardan su sistema local como cuatro ternas `f64` (x, y, z): las
+imágenes de los ejes locales x, y, z y el origen, es decir
+`mundo = x·i + y·j + z·k + origen`. La parte 3x3 es siempre ortonormal.
+
+| Tipo | VW2019+ | VW2018 |
+|---|---|---|
+| Extrusión (24) | 0xCC | 0xC0 |
+| Objeto plug-in (86) | 0xF0 | 0xE4 |
+
+La matriz lleva del sistema del objeto al de su **padre**: la caja guardada de un
+objeto está en el sistema del padre. Por eso las piezas de puertas y ventanas
+(plug-ins dentro de muros) parecían estar "en coordenadas locales": lo están, y hay
+que componer las matrices de los ancestros (`Document::world_transform`).
+
+Extrusión: profundidad a lo largo del z local en 0xAC (0xA0 en VW2018). Delante hay
+una caja local (y máx, x máx, profundidad, y mín). El perfil es el primer objeto
+hijo (polígono, polilínea, rectángulo o círculo) en el plano xy local; el modelo lo
+mete en `Geometry::Extrusion` y quita ese hijo de la lista de objetos.
+
+Corpus: 1627/1820 extrusiones encajan en su caja guardada; casi todas las demás
+tienen perfil circular (aproximado con 64 lados). Falta la matriz de otros tipos
+(grupos, símbolos, muros) y la elevación de la capa.
 
 ## 2. Modelo de datos conocido (por el SDK, no por el binario)
 
@@ -216,6 +251,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
 | 2026-11-28 | (ninguno aún) | Investigación pública: no existe especificación ni parser abierto. Solo la firma en el offset 14. |
+| 2026-11-28 | 67 públicos de GitHub | Los puntos 2D van en orden (y, x) y los ángulos desde el norte en sentido horario: la geometría 2D anterior salía reflejada. Matrices de extrusiones y plug-ins; extrusiones con perfil y profundidad. |
 | 2026-11-28 | 67 públicos de GitHub | Muros rectos: inicio, fin, espesor y altura (267/267). |
 | 2026-11-28 | 67 públicos de GitHub | Arcos, óvalos y polilíneas con vértices curvos. Algunos objetos 2D guardan puntos locales con caja global. |
 | 2026-11-28 | 67 públicos de GitHub | Geometría 2D: líneas, rectángulos (también rotados) y polígonos; disposición según la revisión de formato. |

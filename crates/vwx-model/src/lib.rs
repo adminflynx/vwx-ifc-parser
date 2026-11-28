@@ -232,6 +232,8 @@ impl Object {
 }
 
 /// Row-major 3x4 affine matrix: rotation (3x3) plus translation (mm).
+/// On an object it maps the object's local frame, in which its geometry
+/// is given, to its parent's frame (see [`Document::world_transform`]).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct Transform {
     pub matrix: [[f64; 4]; 3],
@@ -253,6 +255,18 @@ impl Transform {
             m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2] + m[1][3],
             m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2] + m[2][3],
         ]
+    }
+
+    /// `self ∘ inner`: applies `inner` first, then `self`.
+    pub fn compose(&self, inner: &Transform) -> Transform {
+        let (a, b) = (&self.matrix, &inner.matrix);
+        let mut m = [[0.0; 4]; 3];
+        for r in 0..3 {
+            for c in 0..4 {
+                m[r][c] = (0..3).map(|k| a[r][k] * b[k][c]).sum::<f64>() + if c == 3 { a[r][3] } else { 0.0 };
+            }
+        }
+        Transform { matrix: m }
     }
 }
 
@@ -299,6 +313,26 @@ impl Document {
 
     pub fn object(&self, id: &str) -> Option<&Object> {
         self.objects.iter().find(|o| o.id == id)
+    }
+
+    /// Maps the geometry of object `id` to document coordinates: its own
+    /// transform, then those of its ancestors (for example a door's 2D and
+    /// 3D parts are given relative to the door).
+    pub fn world_transform(&self, id: &str) -> Transform {
+        let mut t = Transform::IDENTITY;
+        let mut cur = self.object(id);
+        let mut guard = 0;
+        while let Some(o) = cur {
+            if let Some(own) = &o.transform {
+                t = own.compose(&t);
+            }
+            cur = o.parent.as_deref().and_then(|p| self.object(p));
+            guard += 1;
+            if guard > 256 {
+                break;
+            }
+        }
+        t
     }
 
     /// Objects whose layer is `layer`.
@@ -350,5 +384,19 @@ mod tests {
         let mut t = Transform::IDENTITY;
         t.matrix[0][3] = 10.0;
         assert_eq!(t.apply([1.0, 2.0, 3.0]), [11.0, 2.0, 3.0]);
+    }
+}
+
+#[cfg(test)]
+mod transform_tests {
+    use super::*;
+
+    #[test]
+    fn compose_applies_inner_first() {
+        let rot = Transform { matrix: [[0.0, -1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] };
+        let shift = Transform { matrix: [[1.0, 0.0, 0.0, 10.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] };
+        let p = [1.0, 0.0, 0.0];
+        assert_eq!(rot.compose(&shift).apply(p), rot.apply(shift.apply(p)));
+        assert_eq!(rot.compose(&shift).apply(p), [0.0, 11.0, 0.0]);
     }
 }

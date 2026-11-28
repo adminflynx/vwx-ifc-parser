@@ -141,3 +141,54 @@ fn simple_2d_geometry_decodes() {
     assert!(ratio(21).is_none_or(|r| r > 0.95), "polylines: {seen:?}");
     assert!(ratio(68).is_none_or(|r| r > 0.9), "walls: {seen:?}");
 }
+
+/// Plan box of an extrusion in its parent's frame (own transform only):
+/// that is the frame of the stored bounding box.
+fn extrusion_box(o: &vwx_model::Object) -> Option<[f64; 4]> {
+    let vwx_model::Geometry::Extrusion { profile, depth, .. } = o.geometry.first()? else { return None };
+    let t = o.transform.unwrap_or(vwx_model::Transform::IDENTITY);
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for p in profile {
+        for z in [0.0, *depth] {
+            let w = t.apply([p[0], p[1], z]);
+            b = [b[0].min(w[0]), b[1].min(w[1]), b[2].max(w[0]), b[3].max(w[1])];
+        }
+    }
+    Some(b)
+}
+
+#[test]
+fn extrusions_land_on_their_stored_bounding_box() {
+    let (mut n, mut ok) = (0, 0);
+    let mut bad: std::collections::BTreeMap<String, usize> = Default::default();
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(h) = Header::parse(&bytes) else { continue };
+        if h.app_version.0 < 23 {
+            continue;
+        }
+        let c = vwx_binary::Container::parse(&bytes).unwrap();
+        let doc = vwx_binary::document::build(&c, None).unwrap();
+        let recs = vwx_binary::record::records(&c.body).unwrap();
+        let by_id: std::collections::HashMap<String, &vwx_binary::record::RawRecord<'_>> =
+            recs.iter().map(|r| (format!("rec{:08x}", r.offset), r)).collect();
+        let g = vwx_binary::geometry::geometry_offset(h.format_revision);
+        for o in doc.objects.iter().filter(|o| o.type_code == 24) {
+            let Some(b) = extrusion_box(o) else { continue };
+            // Stored box is (top, left, bottom, right); bbox() reads it as (y, x) pairs.
+            let Some(s) = vwx_binary::geometry::bbox(by_id[&o.id], g) else { continue };
+            let plan = [s[1], s[0], s[3], s[2]];
+            n += 1;
+            let tol = 1e-3 * (1.0 + plan.iter().map(|v| v.abs()).fold(0.0, f64::max));
+            if (0..4).all(|k| (plan[k] - b[k]).abs() <= tol) {
+                ok += 1;
+            } else {
+                *bad.entry(f.file_name().unwrap().to_string_lossy().into_owned()).or_default() += 1;
+            }
+        }
+    }
+    eprintln!("extrusions matching their stored box: {ok}/{n}; misses per file: {bad:?}");
+    // Checks the (y, x) swap, the matrix layout and the depth at once.
+    // Misses are mostly round profiles, approximated by 64 segments.
+    assert!(n == 0 || ok * 10 >= n * 8, "{ok}/{n}");
+}

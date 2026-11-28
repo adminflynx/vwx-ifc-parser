@@ -11,7 +11,7 @@ use crate::record::{records, RawRecord, RecordError};
 use crate::recordfmt::{pset_properties, Format};
 use std::collections::BTreeMap;
 use vwx_model::{
-    Class, Document, IfcData, Layer, LayerKind, Object, ObjectType, PropertySet, Record, RecordFormat, SourceInfo, Value,
+    Class, Document, Geometry, IfcData, Layer, LayerKind, Object, ObjectType, PropertySet, Record, RecordFormat, SourceInfo, Value,
     SCHEMA_VERSION,
 };
 
@@ -227,14 +227,50 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                     records: Vec::new(),
                     ifc: None,
                     symbol: None,
-                    transform: None,
+                    transform: crate::geometry::transform(r, h.format_revision),
                     geometry: crate::geometry::decode_all(r, h.format_revision),
                 });
             }
             _ => {}
         }
     }
+    build_extrusions(&mut doc, &recs, &object_of, h.format_revision);
     Ok(doc)
+}
+
+/// Closed 2D outline of a geometry, if it has one.
+fn outline(g: &Geometry) -> Option<Vec<[f64; 2]>> {
+    match g {
+        Geometry::Polyline { points, closed: true } | Geometry::Path { points, closed: true, .. } => {
+            Some(points.iter().map(|p| [p[0], p[1]]).collect())
+        }
+        Geometry::Arc { center, radius, sweep_deg, .. } if sweep_deg.abs() >= 360.0 - 1e-9 => Some(
+            (0..64)
+                .map(|i| {
+                    let a = std::f64::consts::TAU * i as f64 / 64.0;
+                    [center[0] + radius * a.cos(), center[1] + radius * a.sin()]
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// Extrusions (type 24) take their profile from their first child object,
+/// which is then dropped: in Vectorworks it is part of the extrusion, not an
+/// object of its own. The profile is in the extrusion's local frame.
+fn build_extrusions(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Option<usize>], rev: u32) {
+    let mut drop = std::collections::BTreeSet::new();
+    for (i, r) in recs.iter().enumerate() {
+        let (Some(oi), Some(depth)) = (object_of[i], crate::geometry::extrusion_depth(r, rev)) else { continue };
+        let id = doc.objects[oi].id.clone();
+        let child = doc.objects.iter().position(|o| o.parent.as_deref() == Some(&id));
+        let Some(ci) = child else { continue };
+        let Some(profile) = doc.objects[ci].geometry.first().and_then(outline) else { continue };
+        doc.objects[oi].geometry = vec![Geometry::Extrusion { profile, holes: Vec::new(), depth }];
+        drop.insert(doc.objects[ci].id.clone());
+    }
+    doc.objects.retain(|o| !drop.contains(&o.id));
 }
 
 /// Drawable and BIM object types that become [`Object`]s.

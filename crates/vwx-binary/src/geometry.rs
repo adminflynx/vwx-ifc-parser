@@ -15,10 +15,21 @@
 //! | G+0x28 | Polygon: count x (f64 x, f64 y) (G+0x24 in VW2018) |
 //! | G+0x24 | Rectangle (type 3): corner x, y; direction x, y (G+0x34); side along the direction (G+0x44); side along the perpendicular (y, -x) (G+0x4C). All 4 bytes earlier in VW2018 |
 //!
-//! Coordinates are millimetres in the document's internal units.
+//! Coordinates are millimetres. **2D points are stored as (y, x)** and
+//! bounding boxes as (top, left, bottom, right), the QuickDraw `Point` and
+//! `Rect` order inherited from MiniCAD, and arc angles are measured
+//! clockwise from north. The table above names the stored slots in that
+//! "stored frame" (first value called x). [`decode`] and [`decode_all`]
+//! convert to plan coordinates (x east, y north, angles counter-clockwise
+//! from east); `decode_stored` keeps the stored frame. 3D matrices
+//! ([`transform`]) are stored as plain (x, y, z).
+//!
+//! Evidence: plug-in objects store a 3D translation whose x and y are the
+//! centre of the stored bounding box read as (top, left, bottom, right),
+//! and extrusion profiles only fit their bounding box after the swap.
 
 use crate::record::RawRecord;
-use vwx_model::{Geometry, PathVertex, VertexKind};
+use vwx_model::{Geometry, PathVertex, Transform, VertexKind};
 
 pub const LINE: u8 = 2;
 pub const RECTANGLE: u8 = 3;
@@ -27,6 +38,8 @@ pub const POLYGON: u8 = 5;
 pub const ARC: u8 = 6;
 pub const POLYLINE: u8 = 21;
 pub const WALL: u8 = 68;
+pub const EXTRUDE: u8 = 24;
+pub const PLUGIN: u8 = 86;
 /// Bytes per polyline vertex.
 const PATH_VERTEX_SIZE: usize = 36;
 
@@ -162,13 +175,93 @@ fn arc_at(d: &[u8], b: &[f64; 4], k: usize) -> Option<Geometry> {
         .then_some(Geometry::Arc { center: [c[0], c[1], 0.0], radius: r, start_deg, sweep_deg })
 }
 
-/// All geometry of a record: [`decode`] for simple objects; walls give
-/// their axis as a line and their body as an extrusion.
+/// All geometry of a record in plan coordinates: [`decode`] for simple
+/// objects; walls give their axis as a line and their body as an extrusion.
 pub fn decode_all(rec: &RawRecord<'_>, format_revision: u32) -> Vec<Geometry> {
     if rec.type_code == WALL {
-        return wall(rec, format_revision).map(Vec::from).unwrap_or_default();
+        return wall_stored(rec, format_revision).map(|g| g.map(to_plan).to_vec()).unwrap_or_default();
     }
     decode(rec, format_revision).into_iter().collect()
+}
+
+/// Geometry of lines, rectangles, ovals, polygons, arcs and polylines in
+/// plan coordinates (see the module docs).
+pub fn decode(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
+    decode_stored(rec, format_revision).map(to_plan)
+}
+
+fn swap(p: [f64; 3]) -> [f64; 3] {
+    [p[1], p[0], p[2]]
+}
+
+/// Stored frame (y, x) to plan coordinates. Swapping the axes is a mirror,
+/// so it also turns clockwise-from-north angles into counter-clockwise-
+/// from-east ones: a -> 90 - a, sweep -> -sweep.
+pub fn to_plan(g: Geometry) -> Geometry {
+    let ccw = |pts: Vec<[f64; 2]>| {
+        let area: f64 = (0..pts.len()).map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            a[0] * b[1] - b[0] * a[1]
+        }).sum();
+        if area < 0.0 { pts.into_iter().rev().collect() } else { pts }
+    };
+    match g {
+        Geometry::Line { start, end } => Geometry::Line { start: swap(start), end: swap(end) },
+        Geometry::Polyline { points, closed } => Geometry::Polyline { points: points.into_iter().map(swap).collect(), closed },
+        Geometry::Path { vertices, closed, points } => Geometry::Path {
+            vertices: vertices.into_iter().map(|v| PathVertex { point: [v.point[1], v.point[0]], ..v }).collect(),
+            closed,
+            points: points.into_iter().map(swap).collect(),
+        },
+        Geometry::Arc { center, radius, start_deg, sweep_deg } => {
+            let (start_deg, sweep_deg) = if sweep_deg.abs() >= 360.0 - 1e-9 {
+                (0.0, 360.0)
+            } else {
+                ((90.0 - start_deg).rem_euclid(360.0), -sweep_deg)
+            };
+            Geometry::Arc { center: swap(center), radius, start_deg, sweep_deg }
+        }
+        Geometry::Extrusion { profile, holes, depth } => Geometry::Extrusion {
+            profile: ccw(profile.into_iter().map(|p| [p[1], p[0]]).collect()),
+            holes: holes.into_iter().map(|h| h.into_iter().map(|p| [p[1], p[0]]).collect()).collect(),
+            depth,
+        },
+        Geometry::Mesh { vertices, faces } => Geometry::Mesh { vertices: vertices.into_iter().map(swap).collect(), faces },
+    }
+}
+
+/// Orientation of objects that carry a local frame: four (x, y, z) triples,
+/// the images of the local x, y and z axes and the origin. Extrusions
+/// (type 24) store it at 0xCC (0xC0 in VW2018), plug-in objects (type 86)
+/// at 0xF0 (0xE4). Rejected unless the 3x3 part is orthonormal.
+pub fn transform(rec: &RawRecord<'_>, format_revision: u32) -> Option<Transform> {
+    let new = is_2019(format_revision);
+    let at = match rec.type_code {
+        EXTRUDE => if new { 0xCC } else { 0xC0 },
+        PLUGIN => if new { 0xF0 } else { 0xE4 },
+        _ => return None,
+    };
+    let v: Vec<f64> = (0..12).map(|i| f64_at(rec.data, at + 8 * i)).collect::<Option<_>>()?;
+    let axis = |i: usize| [v[3 * i], v[3 * i + 1], v[3 * i + 2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    for i in 0..3 {
+        for j in 0..3 {
+            if (dot(axis(i), axis(j)) - if i == j { 1.0 } else { 0.0 }).abs() > 1e-6 {
+                return None;
+            }
+        }
+    }
+    let m = |r: usize| [v[r], v[3 + r], v[6 + r], v[9 + r]];
+    Some(Transform { matrix: [m(0), m(1), m(2)] })
+}
+
+/// Extrusion depth along the local z axis (type 24), at 0xAC (0xA0 in VW2018).
+/// The profile is the first child object (a closed 2D shape).
+pub fn extrusion_depth(rec: &RawRecord<'_>, format_revision: u32) -> Option<f64> {
+    if rec.type_code != EXTRUDE {
+        return None;
+    }
+    f64_at(rec.data, if is_2019(format_revision) { 0xAC } else { 0xA0 }).filter(|d| *d >= 0.0)
 }
 
 /// Straight wall (type 68). VW2019+: start x, y at 0x9E, end at 0xAE, one
@@ -177,7 +270,7 @@ pub fn decode_all(rec: &RawRecord<'_>, format_revision: u32) -> Vec<Geometry> {
 /// 0xA0, thickness 0xB0, height 0xB8. The bounding box of walls is often
 /// stale, so it is not used to check them. The body assumes the wall is
 /// centred on its axis and starts at z = 0 (layer elevation not applied).
-pub fn wall(rec: &RawRecord<'_>, format_revision: u32) -> Option<[Geometry; 2]> {
+pub fn wall_stored(rec: &RawRecord<'_>, format_revision: u32) -> Option<[Geometry; 2]> {
     let d = rec.data;
     let (s, t, h) = if is_2019(format_revision) { (0x9E, 0xBF, 0xC7) } else { (0x90, 0xB0, 0xB8) };
     let (sx, sy, ex, ey) = (f64_at(d, s)?, f64_at(d, s + 8)?, f64_at(d, s + 16)?, f64_at(d, s + 24)?);
@@ -197,10 +290,11 @@ pub fn wall(rec: &RawRecord<'_>, format_revision: u32) -> Option<[Geometry; 2]> 
     ])
 }
 
-/// Decodes the geometry of lines, rectangles, ovals, polygons, arcs and polylines. Returns `None`
-/// for other types or when the data does not pass the consistency checks
-/// (points inside the bounding box, sizes matching).
-pub fn decode(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
+/// Decodes the geometry of lines, rectangles, ovals, polygons, arcs and
+/// polylines in the stored (y, x) frame. Returns `None` for other types or
+/// when the data does not pass the consistency checks (points inside the
+/// bounding box, sizes matching).
+pub fn decode_stored(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
     let g = geometry_offset(format_revision);
     let d = rec.data;
     match rec.type_code {
@@ -285,6 +379,39 @@ mod tests {
         d
     }
 
+    fn decode_all_stored(r: &RawRecord<'_>, rev: u32) -> Vec<Geometry> {
+        wall_stored(r, rev).map(Vec::from).unwrap_or_default()
+    }
+
+    #[test]
+    fn plan_frame_swaps_axes_and_angles() {
+        // VW2026 arc: stored centre (49.92, 0), 0 deg + 101.582 deg.
+        let g = to_plan(Geometry::Arc { center: [49.92, 0.0, 0.0], radius: 25.08, start_deg: 0.0, sweep_deg: 101.582 });
+        let Geometry::Arc { center, start_deg, sweep_deg, .. } = g else { panic!() };
+        assert_eq!(center, [0.0, 49.92, 0.0]);
+        assert_eq!((start_deg, sweep_deg), (90.0, -101.582));
+        let g = to_plan(Geometry::Line { start: [1.0, 2.0, 0.0], end: [3.0, 4.0, 0.0] });
+        assert_eq!(g, Geometry::Line { start: [2.0, 1.0, 0.0], end: [4.0, 3.0, 0.0] });
+        // Profiles come out counter-clockwise.
+        let Geometry::Extrusion { profile, .. } = to_plan(Geometry::Extrusion { profile: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], holes: vec![], depth: 1.0 }) else { panic!() };
+        let area: f64 = (0..4).map(|i| profile[i][0] * profile[(i + 1) % 4][1] - profile[(i + 1) % 4][0] * profile[i][1]).sum();
+        assert!(area > 0.0);
+    }
+
+    #[test]
+    fn reads_plugin_transform() {
+        // VW2026 plug-in object: rotated 180 degrees, origin (-2803.677, 17, -66.175).
+        let mut d = vec![0u8; 0x1b1];
+        d[0x19] = PLUGIN;
+        for (i, v) in [-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, -2803.677, 17.0, -66.175].into_iter().enumerate() {
+            d[0xF0 + 8 * i..0xF8 + 8 * i].copy_from_slice(&f64::to_le_bytes(v));
+        }
+        let t = transform(&raw(&d), 0x9e0).unwrap();
+        assert_eq!(t.apply([1.0, 2.0, 3.0]), [-2804.677, 15.0, -63.175]);
+        d[0xF0..0xF8].copy_from_slice(&f64::to_le_bytes(2.0));
+        assert!(transform(&raw(&d), 0x9e0).is_none());
+    }
+
     fn raw(d: &[u8]) -> RawRecord<'_> {
         RawRecord { offset: 0, len: d.len(), type_code: d[0x19], index: 0, flags: 0, data: d }
     }
@@ -293,26 +420,26 @@ mod tests {
     fn decodes_rectangles_from_real_values() {
         // VW2026 sample: corner (50, -455), direction (0, 90), sides 35 and -100.
         let d = rec(RECTANGLE, 0x68, &[(0, 50.0), (8, -455.0), (16, -50.0), (24, -420.0), (0x24, 50.0), (0x2C, -455.0), (0x34, 0.0), (0x3C, 90.0), (0x44, 35.0), (0x4C, -100.0)], &[]);
-        let Some(Geometry::Polyline { points, closed }) = decode(&raw(&d), 0x9e0) else { panic!() };
+        let Some(Geometry::Polyline { points, closed }) = decode_stored(&raw(&d), 0x9e0) else { panic!() };
         assert!(closed);
         assert_eq!(points[1], [50.0, -420.0, 0.0]);
         assert_eq!(points[2], [-50.0, -420.0, 0.0]);
 
         // VW2018 sample: corner (57.15, -457.2), direction (1, 0), sides 914.4 and -44.45.
         let d = rec(RECTANGLE, 0x60, &[(0, 971.55), (8, -457.2), (16, 57.15), (24, -412.75), (0x20, 57.15), (0x28, -457.2), (0x30, 1.0), (0x38, 0.0), (0x40, 914.4), (0x48, -44.45)], &[]);
-        let Some(Geometry::Polyline { points, .. }) = decode(&raw(&d), 0x9c0) else { panic!() };
+        let Some(Geometry::Polyline { points, .. }) = decode_stored(&raw(&d), 0x9c0) else { panic!() };
         assert!((points[2][0] - 971.55).abs() < 1e-9 && (points[2][1] + 412.75).abs() < 1e-9);
 
         // Rotated 45 degrees: a 1 x 1 square from the origin.
         let h = std::f64::consts::FRAC_1_SQRT_2;
         let d = rec(RECTANGLE, 0x68, &[(0, h), (8, 0.0), (16, -h), (24, 2.0 * h), (0x24, 0.0), (0x2C, 0.0), (0x34, h), (0x3C, h), (0x44, 1.0), (0x4C, -1.0)], &[]);
-        let Some(Geometry::Polyline { points, .. }) = decode(&raw(&d), 0x9e0) else { panic!() };
+        let Some(Geometry::Polyline { points, .. }) = decode_stored(&raw(&d), 0x9e0) else { panic!() };
         assert!((points[2][1] - 2.0 * h).abs() < 1e-12);
 
         // Corners that do not match the bounding box are rejected.
         let mut bad = d.clone();
         bad[0x68 + 0x44..0x68 + 0x4C].copy_from_slice(&5.0f64.to_le_bytes());
-        assert!(decode(&raw(&bad), 0x9e0).is_none());
+        assert!(decode_stored(&raw(&bad), 0x9e0).is_none());
     }
 
     #[test]
@@ -320,24 +447,24 @@ mod tests {
         // VW2026 arc: end (44.885, 24.569), start (75, 0), centre (49.92, 0), 0 deg + 101.582 deg.
         let e = [49.92 + 25.08 * 101.582f64.to_radians().cos(), 25.08 * 101.582f64.to_radians().sin()];
         let d = rec(ARC, 0x68, &[(0, 75.0), (8, 0.0), (16, e[0]), (24, 25.08), (0x28, e[0]), (0x30, e[1]), (0x38, 75.0), (0x40, 0.0), (0x48, 49.92), (0x50, 0.0), (0x58, 0.0), (0x60, 101.582)], &[]);
-        let Some(Geometry::Arc { center, radius, start_deg, sweep_deg }) = decode(&raw(&d), 0x9e0) else { panic!() };
+        let Some(Geometry::Arc { center, radius, start_deg, sweep_deg }) = decode_stored(&raw(&d), 0x9e0) else { panic!() };
         assert_eq!(center, [49.92, 0.0, 0.0]);
         assert!((radius - 25.08).abs() < 1e-9);
         assert_eq!((start_deg, sweep_deg), (0.0, 101.582));
 
         // VW2018 quarter circle: centre (57.15, -457.2), radius 914.4.
         let d = rec(ARC, 0x60, &[(0, 971.55), (8, -457.2), (16, 57.15), (24, 457.2), (0x24, 57.15), (0x2C, 457.2), (0x34, 971.55), (0x3C, -457.2), (0x44, 57.15), (0x4C, -457.2), (0x54, 0.0), (0x5C, 90.0)], &[]);
-        let Some(Geometry::Arc { radius, .. }) = decode(&raw(&d), 0x9c0) else { panic!() };
+        let Some(Geometry::Arc { radius, .. }) = decode_stored(&raw(&d), 0x9c0) else { panic!() };
         assert!((radius - 914.4).abs() < 1e-9);
 
         // Circle drawn as an oval: corner (-76.2, -76.2), direction (0, 1), sides 152.4 and 152.4.
         let d = rec(OVAL, 0x68, &[(0, 76.2), (8, -76.2), (16, -76.2), (24, 76.2), (0x24, -76.2), (0x2C, -76.2), (0x34, 0.0), (0x3C, 1.0), (0x44, 152.4), (0x4C, 152.4)], &[]);
-        let Some(Geometry::Arc { center, radius, sweep_deg, .. }) = decode(&raw(&d), 0x9e0) else { panic!() };
+        let Some(Geometry::Arc { center, radius, sweep_deg, .. }) = decode_stored(&raw(&d), 0x9e0) else { panic!() };
         assert!(center[0].abs() < 1e-9 && center[1].abs() < 1e-9 && (radius - 76.2).abs() < 1e-9 && sweep_deg == 360.0);
 
         // Ellipse 200 x 100 centred on the origin becomes a closed polyline.
         let d = rec(OVAL, 0x68, &[(0, 100.0), (8, -50.0), (16, -100.0), (24, 50.0), (0x24, -100.0), (0x2C, -50.0), (0x34, 0.0), (0x3C, 1.0), (0x44, 100.0), (0x4C, 200.0)], &[]);
-        let Some(Geometry::Polyline { points, closed }) = decode(&raw(&d), 0x9e0) else { panic!() };
+        let Some(Geometry::Polyline { points, closed }) = decode_stored(&raw(&d), 0x9e0) else { panic!() };
         assert!(closed && points.len() == ELLIPSE_SEGMENTS);
         assert!(points.iter().all(|p| (p[0] / 100.0).powi(2) + (p[1] / 50.0).powi(2) - 1.0 < 1e-9));
     }
@@ -350,7 +477,7 @@ mod tests {
         for (o, v) in [(0x9E, 352.115), (0xA6, -4575.0), (0xAE, 5550.0), (0xB6, -4575.0), (0xBF, 150.0), (0xC7, 2650.0)] {
             d[o..o + 8].copy_from_slice(&f64::to_le_bytes(v));
         }
-        let g = decode_all(&raw(&d), 0x9e0);
+        let g = decode_all_stored(&raw(&d), 0x9e0);
         assert_eq!(g[0], Geometry::Line { start: [352.115, -4575.0, 0.0], end: [5550.0, -4575.0, 0.0] });
         let Geometry::Extrusion { profile, depth, .. } = &g[1] else { panic!() };
         assert_eq!(*depth, 2650.0);
@@ -363,7 +490,7 @@ mod tests {
         for (o, v) in [(0x90, -381.0), (0x98, -10668.0), (0xA0, 8458.2), (0xA8, -10668.0), (0xB0, 295.275), (0xB8, 14630.4)] {
             d[o..o + 8].copy_from_slice(&f64::to_le_bytes(v));
         }
-        let g = decode_all(&raw(&d), 0x9c0);
+        let g = decode_all_stored(&raw(&d), 0x9c0);
         assert!(matches!(&g[1], Geometry::Extrusion { depth, .. } if *depth == 14630.4));
     }
 
@@ -382,16 +509,16 @@ mod tests {
             v[20..28].copy_from_slice(&f64::to_le_bytes(r));
             d.extend(v);
         }
-        let Some(Geometry::Path { vertices, closed, points }) = decode(&raw(&d), 0x9e0) else { panic!() };
+        let Some(Geometry::Path { vertices, closed, points }) = decode_stored(&raw(&d), 0x9e0) else { panic!() };
         assert!(closed);
         assert_eq!(vertices[2].kind, VertexKind::Arc);
         assert!(!vertices[1].visible);
         assert_eq!(points.len(), 3 + vwx_model::CURVE_SEGMENTS + 1);
 
         d[0x68 + 0x28 + 2 * PATH_VERTEX_SIZE + 17] = 0;
-        assert!(matches!(decode(&raw(&d), 0x9e0), Some(Geometry::Polyline { closed: true, .. })));
+        assert!(matches!(decode_stored(&raw(&d), 0x9e0), Some(Geometry::Polyline { closed: true, .. })));
         d.push(0);
-        assert!(decode(&raw(&d), 0x9e0).is_none());
+        assert!(decode_stored(&raw(&d), 0x9e0).is_none());
     }
 
     #[test]
@@ -403,12 +530,12 @@ mod tests {
             doubles.push((0x30 + 16 * i, *y));
         }
         let d = rec(POLYGON, 0x68, &doubles, &[(0x26, &4u16.to_le_bytes())]);
-        let Some(Geometry::Polyline { points, .. }) = decode(&raw(&d), 0x9e0) else { panic!() };
+        let Some(Geometry::Polyline { points, .. }) = decode_stored(&raw(&d), 0x9e0) else { panic!() };
         assert_eq!(points.len(), 4);
         assert_eq!(points[2], [286.0, 38.0, 0.0]);
 
         let mut bad = d.clone();
         bad[0x68 + 0x28..0x68 + 0x30].copy_from_slice(&999.0f64.to_le_bytes());
-        assert!(decode(&raw(&bad), 0x9e0).is_none());
+        assert!(decode_stored(&raw(&bad), 0x9e0).is_none());
     }
 }
