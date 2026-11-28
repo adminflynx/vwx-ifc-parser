@@ -341,8 +341,11 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 1. ~~Compresión del cuerpo~~ (Snappy, resuelto).
 2. ~~Cabecera inicial~~ (resuelto salvo 0x58, 0x5C, 0x8C).
 3. ~~Delimitación de objetos~~ (registros con longitud, resuelto).
-4. Campos de la cabecera de registro entre 0x04 y 0x38: ¿identificador, padre,
-   siguiente objeto, capa, clase? El GUID de 16 bytes cerca de 0x38 parece el UUID del objeto.
+4. Campos de la cabecera de registro entre 0x04 y 0x38. ~~UUID del objeto~~: 16 bytes
+   en 0x38, UUID v4 en orden de bytes guardado, único por archivo y estable entre
+   guardados (52706 de 54219 objetos coinciden entre la copia VW2018 y la VW2022 de
+   Ladybug). Es el `id` del modelo (308857/308857 objetos). No es el `IFC_UUID` del
+   Data Manager, que es otro (v1); el escritor IFC debe preferir este último.
 5. ~~Nombres de capas y clases~~ (tabla de nombres, resuelto para VW2018+).
 6. ¿Dónde están las tablas de nombres (capas, clases, formatos de registro)?
    (`vwx find --text`)
@@ -361,6 +364,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-28 | 67 públicos de GitHub | UUID persistente de cada objeto en 0x38; ahora es el id del modelo. |
 | 2026-11-28 | 67 públicos de GitHub | Capas: bloque de largo variable según la versión que guardó; escala en todas, elevación solo en VW2026 (corrige elevación 1000 falsa en VW2022/2024). |
 | 2026-11-28 | 67 públicos de GitHub | Barridos: parámetros desde el final del registro y eje y local (59/59). |
 | 2026-11-28 | 67 públicos de GitHub | Texto (contenido, ancla, giro, alineación, tamaño) y loci 2D/3D, todos decodificados. |

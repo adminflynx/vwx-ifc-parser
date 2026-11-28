@@ -8,7 +8,9 @@
 //! Conventions:
 //! * All lengths are in **millimetres** (Vectorworks' internal `WorldCoord` unit).
 //! * Angles are in **degrees**.
-//! * Every object has a stable `id` (the Vectorworks object UUID when available).
+//! * Every object has a stable `id`: the Vectorworks object UUID (kept across
+//!   saves, distinct from the Data Manager `IFC_UUID`), or `rec<offset>` when a
+//!   record has none.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

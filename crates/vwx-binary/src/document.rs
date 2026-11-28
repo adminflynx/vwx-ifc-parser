@@ -91,6 +91,19 @@ fn layer_levels(r: &RawRecord<'_>) -> (f64, f64, Option<f64>) {
     (f(x - 0x10).unwrap_or(0.0), f(x - 8).filter(|v| *v >= 0.0).unwrap_or(0.0), scale)
 }
 
+/// Object UUID: 16 bytes at 0x38 of every object record, unique in a file
+/// and kept across saves (52706 of 54219 objects match between the VW2018
+/// and VW2022 saves of one document). Formatted in stored byte order, which
+/// gives RFC 4122 version 4 UUIDs.
+pub fn object_uuid(r: &RawRecord<'_>) -> Option<String> {
+    let b = r.data.get(0x38..0x48)?;
+    if b.iter().all(|&x| x == 0) || b[6] >> 4 != 4 || b[8] >> 6 != 0b10 {
+        return None;
+    }
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Some(format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]))
+}
+
 /// Symbol instances (type 15) name their definition by its name-table
 /// index, u32 at 0x8E (0x82 in VW2018).
 fn symbol_ref(r: &RawRecord<'_>, rev: u32) -> Option<u32> {
@@ -215,6 +228,8 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
         .collect();
     // Index of the Object created for each record, and layer name per record.
     let mut object_of: Vec<Option<usize>> = vec![None; recs.len()];
+    let mut id_of: Vec<Option<String>> = vec![None; recs.len()];
+    let mut used_ids = std::collections::HashSet::new();
     let mut layer_of: Vec<Option<String>> = vec![None; recs.len()];
     // Symbol definition (index into doc.symbol_definitions) containing each record.
     let mut symdef_of: Vec<Option<usize>> = vec![None; recs.len()];
@@ -290,12 +305,17 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
             }
             t if is_model_object(t) => {
                 let parent_obj = model_ancestor(i, &object_of).map(|p| doc.objects[p].id.clone());
+                let id = match object_uuid(r) {
+                    Some(u) if used_ids.insert(u.clone()) => u,
+                    _ => format!("rec{:08x}", r.offset),
+                };
                 if let (None, Some(sd)) = (&parent_obj, symdef_of[i]) {
-                    doc.symbol_definitions[sd].children.push(format!("rec{:08x}", r.offset));
+                    doc.symbol_definitions[sd].children.push(id.clone());
                 }
                 object_of[i] = Some(doc.objects.len());
+                id_of[i] = Some(id.clone());
                 doc.objects.push(Object {
-                    id: format!("rec{:08x}", r.offset),
+                    id,
                     type_code: r.type_code as u16,
                     name: names.get(name_index(r)).map(str::to_string),
                     layer: layer_of[i].clone(),
@@ -317,7 +337,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
     // indices in object_of.
     place_walls(&mut doc, &recs, &object_of, h.format_revision);
     build_extrusions(&mut doc, &recs, &object_of, h.format_revision);
-    build_booleans(&mut doc, &recs, &object_of, h.format_revision);
+    build_booleans(&mut doc, &recs, &id_of, h.format_revision);
     Ok(doc)
 }
 
@@ -435,11 +455,11 @@ fn build_extrusions(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Opt
 
 /// CSG solids reference their child objects as operands. Runs after
 /// `build_extrusions`, so only object ids are used.
-fn build_booleans(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Option<usize>], rev: u32) {
+fn build_booleans(doc: &mut Document, recs: &[RawRecord<'_>], id_of: &[Option<String>], rev: u32) {
     use vwx_model::BooleanOp;
     let mut found = Vec::new();
     for (i, r) in recs.iter().enumerate() {
-        let (Some(_), Some(code)) = (object_of[i], crate::geometry::csg_operation(r, rev)) else { continue };
+        let (Some(id), Some(code)) = (&id_of[i], crate::geometry::csg_operation(r, rev)) else { continue };
         if code == crate::geometry::CSG_GENERIC {
             continue;
         }
@@ -449,7 +469,7 @@ fn build_booleans(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Optio
             3 => BooleanOp::Difference,
             c => BooleanOp::Other(c),
         };
-        found.push((format!("rec{:08x}", r.offset), operation));
+        found.push((id.clone(), operation));
     }
     for (id, operation) in found {
         let operands: Vec<String> =
@@ -520,6 +540,17 @@ mod tests {
         assert_eq!(levels(&layer(0x21E, 3550.0)), (3550.0, 0.0, Some(100.0)));
         // VW2022: 0x20E holds X itself (1000), not an elevation.
         assert_eq!(levels(&layer(0x20E, 1000.0)), (0.0, 0.0, Some(100.0)));
+    }
+
+    #[test]
+    fn formats_object_uuid() {
+        let mut d = vec![0u8; 0x50];
+        d[0x38..0x48].copy_from_slice(&[0x6a, 0x5d, 0xe7, 0x3c, 0x52, 0x7a, 0x4c, 0x96, 0x87, 0x35, 0x7d, 0x16, 0x77, 0x9d, 0xde, 0x50]);
+        let r = RawRecord { offset: 0, len: d.len(), type_code: 86, index: 0, flags: 0, data: &d };
+        assert_eq!(object_uuid(&r).as_deref(), Some("6a5de73c-527a-4c96-8735-7d16779dde50"));
+        d[0x38..0x48].fill(0);
+        let r = RawRecord { offset: 0, len: d.len(), type_code: 86, index: 0, flags: 0, data: &d };
+        assert_eq!(object_uuid(&r), None);
     }
 
     #[test]

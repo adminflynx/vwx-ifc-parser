@@ -182,7 +182,7 @@ fn extrusions_land_on_their_stored_bounding_box() {
         let doc = vwx_binary::document::build(&c, None).unwrap();
         let recs = vwx_binary::record::records(&c.body).unwrap();
         let by_id: std::collections::HashMap<String, &vwx_binary::record::RawRecord<'_>> =
-            recs.iter().map(|r| (format!("rec{:08x}", r.offset), r)).collect();
+            recs.iter().map(|r| (format!("rec{:08x}", r.offset), r)).chain(recs.iter().filter_map(|r| Some((vwx_binary::document::object_uuid(r)?, r)))).collect();
         let g = vwx_binary::geometry::geometry_offset(h.format_revision);
         // A file first created in VW2010 (Payne) keeps stale boxes on most of
         // its converted extrusions; it is reported but not counted.
@@ -302,4 +302,24 @@ fn layers_get_a_scale() {
     }
     eprintln!("layers with a scale: {scaled}/{n}");
     assert!(scaled * 100 >= n * 95, "{scaled}/{n}");
+}
+
+#[test]
+fn objects_are_identified_by_their_uuid() {
+    let (mut n, mut with_uuid) = (0, 0);
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(h) = Header::parse(&bytes) else { continue };
+        if h.app_version.0 < 23 {
+            continue;
+        }
+        let c = vwx_binary::Container::parse(&bytes).unwrap();
+        let doc = vwx_binary::document::build(&c, None).unwrap();
+        let ids: std::collections::HashSet<&str> = doc.objects.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(ids.len(), doc.objects.len(), "duplicate ids in {}", f.display());
+        n += doc.objects.len();
+        with_uuid += doc.objects.iter().filter(|o| !o.id.starts_with("rec")).count();
+    }
+    eprintln!("objects with a UUID id: {with_uuid}/{n}");
+    assert!(with_uuid * 100 >= n * 95, "{with_uuid}/{n}");
 }
