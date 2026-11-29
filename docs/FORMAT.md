@@ -25,6 +25,7 @@ a 31 (2026). La lista de archivos usados está en `samples/private/public/MANIFE
 
 | Offset | Tipo | Contenido |
 |---|---|---|
+| 2026-11-29 | Theater (mikebru) | Nodos XT 163 y 184 = formas de hélice de superficie y curva (rosca de 20 vueltas, paso 1,27 mm): 4332/4332 cuerpos leídos. |
 | 0x00 | u32 | Revisión de formato = longitud del bloque de prefijo (0x858 VW13, 0x8a8 VW21, 0x9c0 VW23, 0x9d4 VW24, 0x9e0 VW26+) |
 | 0x04 | u32 | Siempre 0 |
 | 0x08 | u32 | Siempre 0x94 (offset del prefijo) |
@@ -356,8 +357,11 @@ Corpus: 4322/4332 cuerpos leídos; 2182 de 2259 sólidos salen como malla cerrad
   B-superficie 124/126, desfase 60 (`check:c true_offset:l surface:p offset:f
   scale:f`, sobre una B-superficie); atributos 79–84, 98; listas 70, 74. `ATTRIB_DEF` (80) base:
   `legal_owners` de 15 lógicos (los archivos nuevos lo cambian a 18); `BODY` base
-  lleva un campo `i16` que los nuevos borran. Sin decodificar: 163 y 184 (no empiezan
-  con la cabecera geométrica; 4 bloques de 2871 fallan por ellos).
+  lleva un campo `i16` que los nuevos borran. Formas de hélice (anotación analítica,
+  la geometría sigue en la B-curva o B-superficie): 184 colgado de 135
+  (`axis_pt:v axis_dir:v point:v hand:c turns:f2 pitch:f tol:f`) y 163 colgado de
+  125 (`axis_pt:v axis_dir:v hand:c turns:f2 pitch:f gap:f tol:f`); en la muestra,
+  una rosca de 20 vueltas con paso 1,27 mm. Con ellas se leen los 4332 cuerpos.
 - **Topología:** la aleta va del vértice de la aleta anterior (`backward`) a su
   propio `vertex` (26443 casos, ninguno al revés); recorre la curva en su sentido si
   el `sense` de la aleta y el de la curva coinciden. Las caras tienen la cara a la
@@ -444,7 +448,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
    decodificados; el cuerpo calculado está como Parasolid XT en el tipo 114 (secciones
    1.12 y 1.15), ya convertido a malla.
 10. ~~Lectura del Parasolid XT binario~~ (resuelto, sección 1.15; barridos y
-    desfases evaluados). Falta: los nodos 163 y 184 (4 bloques).
+    desfases evaluados; los 4332 cuerpos se leen).
 11. Parámetros de las operaciones de un operando (16, 17, 19).
 12. Curvas y superficies NURBS (111, 113): ~950 de cada una, casi todas en Payne y
     SkatePark2. Las superficies ya salen como malla desde su caché 114. De las curvas

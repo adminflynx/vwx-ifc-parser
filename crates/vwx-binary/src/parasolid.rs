@@ -182,6 +182,9 @@ fn base_schema(t: u16) -> Option<String> {
         135 => "self_int:u analytic_form:p",
         136 => "degree:n n_vertices:d vertex_dim:n n_knots:d knot_type:u periodic:l closed:l rational:l curve_form:u bspline_vertices:p knot_mult:p knots:p",
         141 => "a:p b:p c:p d:p",
+        // Helix forms hung off B-surface (125) and B-curve (135) data.
+        163 => "axis_pt:v axis_dir:v hand:c turns:f2 pitch:f gap:f tol:f",
+        184 => "axis_pt:v axis_dir:v point:v hand:c turns:f2 pitch:f tol:f",
         _ => {
             let geometric = match t {
                 30 => "pvec:v direction:v",

@@ -372,7 +372,7 @@ fn parasolid_bodies_parse_and_mesh() {
         }
     }
     eprintln!("XT: {parsed}/{blobs} parsed, {meshed} meshed, {closed} closed; errors {errors:?}");
-    assert!(blobs == 0 || parsed * 100 >= blobs * 99, "{parsed}/{blobs}");
+    assert!(blobs == 0 || parsed == blobs, "{parsed}/{blobs}");
 }
 
 #[test]
