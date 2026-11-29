@@ -20,6 +20,8 @@ pub struct Surface {
     knots: [Vec<f64>; 2],
     /// Closed (or periodic) in u / v.
     pub closed: [bool; 2],
+    /// Offset along the unit normal (Su x Sv), mm: OFFSET_SURF (60).
+    pub offset: f64,
 }
 
 fn knot_vector(xt: &Xt, mult: Option<u16>, knots: Option<u16>) -> Option<Vec<f64>> {
@@ -31,7 +33,95 @@ fn knot_vector(xt: &Xt, mult: Option<u16>, knots: Option<u16>) -> Option<Vec<f64
     Some(k.iter().zip(&m).flat_map(|(&k, &m)| std::iter::repeat_n(k, m.max(0.0) as usize)).collect())
 }
 
+/// A section curve as a B-spline: degree, homogeneous points (mm), knots,
+/// closed.
+pub struct Curve {
+    pub degree: usize,
+    pub points: Vec<[f64; 4]>,
+    pub knots: Vec<f64>,
+    pub closed: bool,
+}
+
+impl Curve {
+    /// Circles and ellipses (exact rational quadratic, 9 points) and
+    /// B-curves (134 -> 136); other curves give `None`.
+    pub fn from_node(xt: &Xt, c: &Node, homogeneous: bool) -> Option<Curve> {
+        use crate::parasolid::types::*;
+        match c.node_type {
+            CIRCLE | ELLIPSE => {
+                let mm = |v: [f64; 3]| v.map(|x| x * MM_PER_UNIT);
+                let centre = mm(c.vector("centre")?);
+                let n = c.vector("normal")?;
+                let x = c.vector("x_axis")?;
+                let y = [n[1] * x[2] - n[2] * x[1], n[2] * x[0] - n[0] * x[2], n[0] * x[1] - n[1] * x[0]];
+                let (a, b) = if c.node_type == CIRCLE {
+                    let r = c.real("radius")? * MM_PER_UNIT;
+                    (r, r)
+                } else {
+                    (c.real("major_radius")? * MM_PER_UNIT, c.real("minor_radius")? * MM_PER_UNIT)
+                };
+                let w = std::f64::consts::FRAC_1_SQRT_2;
+                let corners = [(1.0, 0.0, 1.0), (1.0, 1.0, w), (0.0, 1.0, 1.0), (-1.0, 1.0, w), (-1.0, 0.0, 1.0), (-1.0, -1.0, w), (0.0, -1.0, 1.0), (1.0, -1.0, w), (1.0, 0.0, 1.0)];
+                let points = corners
+                    .iter()
+                    .map(|&(cx, cy, wt)| {
+                        let p: [f64; 3] = std::array::from_fn(|k| centre[k] + a * cx * x[k] + b * cy * y[k]);
+                        [p[0] * wt, p[1] * wt, p[2] * wt, wt]
+                    })
+                    .collect();
+                let knots = vec![0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0];
+                Some(Curve { degree: 2, points, knots, closed: true })
+            }
+            134 => {
+                let n = xt.node(c.ptr("nurbs"))?;
+                let degree = n.int("degree")? as usize;
+                let count = n.int("n_vertices")? as usize;
+                let dim = n.int("vertex_dim")? as usize;
+                let rational = n.int("rational")? != 0;
+                let raw = xt.node(n.ptr("bspline_vertices"))?.reals("vertices")?;
+                if !(3..=4).contains(&dim) || raw.len() != count * dim || degree == 0 {
+                    return None;
+                }
+                let points = raw
+                    .chunks_exact(dim)
+                    .map(|c| {
+                        let w = if dim == 4 && rational { c[3] } else { 1.0 };
+                        let k = if homogeneous { 1.0 } else { w };
+                        [c[0] * k * MM_PER_UNIT, c[1] * k * MM_PER_UNIT, c[2] * k * MM_PER_UNIT, w]
+                    })
+                    .collect();
+                let knots = knot_vector(xt, n.ptr("knot_mult"), n.ptr("knots"))?;
+                if knots.len() != count + degree + 1 || count <= degree {
+                    return None;
+                }
+                let closed = n.int("closed").unwrap_or(0) != 0 || n.int("periodic").unwrap_or(0) != 0;
+                Some(Curve { degree, points, knots, closed })
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Surface {
+    /// Swept surface (67): the section curve moved along `dir` (unit) from
+    /// `from` to `to` mm, as a B-spline of degree 1 in v.
+    pub fn swept(c: Curve, dir: [f64; 3], from: f64, to: f64) -> Surface {
+        let mut points = Vec::with_capacity(c.points.len() * 2);
+        for p in &c.points {
+            for t in [from, to] {
+                points.push([p[0] + dir[0] * t * p[3], p[1] + dir[1] * t * p[3], p[2] + dir[2] * t * p[3], p[3]]);
+            }
+        }
+        Surface {
+            degree: [c.degree, 1],
+            count: [c.points.len(), 2],
+            points,
+            knots: [c.knots, vec![from, from, to, to]],
+            closed: [c.closed, false],
+            offset: 0.0,
+        }
+    }
+
     /// Read the surface of a B_SURFACE node. `homogeneous`: rational
     /// vertices are stored pre-multiplied by their weight.
     pub fn from_node(xt: &Xt, s: &Node, homogeneous: bool) -> Option<Surface> {
@@ -63,7 +153,7 @@ impl Surface {
         }
         let flag = |k: &str| n.int(k).unwrap_or(0) != 0;
         let closed = [flag("u_closed") || flag("u_periodic"), flag("v_closed") || flag("v_periodic")];
-        Some(Surface { degree, count, points, knots, closed })
+        Some(Surface { degree, count, points, knots, closed, offset: 0.0 })
     }
 
     /// Parameter range in direction `d`.
@@ -99,6 +189,28 @@ impl Surface {
     }
 
     pub fn eval(&self, u: f64, v: f64) -> P3 {
+        let p = self.eval_base(u, v);
+        if self.offset == 0.0 {
+            return p;
+        }
+        // Normal by differences pointing into the domain.
+        let (u0, u1) = self.domain(0);
+        let (v0, v1) = self.domain(1);
+        let hu = if u + (u1 - u0) * 1e-6 > u1 { -(u1 - u0) * 1e-6 } else { (u1 - u0) * 1e-6 };
+        let hv = if v + (v1 - v0) * 1e-6 > v1 { -(v1 - v0) * 1e-6 } else { (v1 - v0) * 1e-6 };
+        let a = self.eval_base(u + hu, v);
+        let b = self.eval_base(u, v + hv);
+        let du = [(a[0] - p[0]) / hu, (a[1] - p[1]) / hu, (a[2] - p[2]) / hu];
+        let dv = [(b[0] - p[0]) / hv, (b[1] - p[1]) / hv, (b[2] - p[2]) / hv];
+        let n = [du[1] * dv[2] - du[2] * dv[1], du[2] * dv[0] - du[0] * dv[2], du[0] * dv[1] - du[1] * dv[0]];
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if len == 0.0 {
+            return p;
+        }
+        std::array::from_fn(|k| p[k] + self.offset * n[k] / len)
+    }
+
+    fn eval_base(&self, u: f64, v: f64) -> P3 {
         let (su, bu) = self.basis(0, u);
         let (sv, bv) = self.basis(1, v);
         let mut acc = [0.0; 4];
@@ -237,6 +349,7 @@ mod tests {
             points: vec![[0.0, 0.0, 0.0, 1.0], [0.0, 10.0, 0.0, 1.0], [10.0, 0.0, 0.0, 1.0], [10.0, 10.0, 5.0, 1.0]],
             knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
             closed: [false, false],
+            offset: 0.0,
         };
         let p = s.eval(0.5, 0.25);
         assert!((p[0] - 5.0).abs() < 1e-12 && (p[1] - 2.5).abs() < 1e-12 && (p[2] - 0.625).abs() < 1e-12, "{p:?}");
@@ -259,6 +372,7 @@ mod tests {
             points,
             knots: [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
             closed: [false, false],
+            offset: 0.0,
         };
         for t in [0.1, 0.5, 0.9] {
             let p = s.eval(t, 0.5);

@@ -531,7 +531,7 @@ impl<'a> Builder<'a> {
                 }
                 Some(self.refine(tris, &eval))
             }
-            B_SURFACE => self.triangulate_bspline(s, loops),
+            B_SURFACE | SWEPT_SURF | OFFSET_SURF => self.triangulate_bspline(s, loops),
             _ => None,
         }
     }
@@ -540,9 +540,19 @@ impl<'a> Builder<'a> {
     /// triangulate in its parameter plane (unrolled when closed).
     fn triangulate_bspline(&mut self, s: &Node, loops: &[Vec<u32>]) -> Option<Vec<[u32; 3]>> {
         let v = &self.mesh.vertices.clone();
-        let surface = [true, false]
+        let candidates: Vec<crate::nurbs::Surface> = match s.node_type {
+        SWEPT_SURF => {
+                // Sweep range: the extent of the face along the sweep, padded.
+                let dir = unit(s.vector("sweep")?);
+                let along = loops.iter().flatten().map(|&i| dot(v[i as usize], dir));
+                let (lo, hi) = along.fold((f64::MAX, f64::MIN), |(a, b), t| (a.min(t), b.max(t)));
+                swept_surfaces(self.xt, s, lo, hi)?
+            }
+            OFFSET_SURF => offset_surfaces(self.xt, s)?,
+            _ => [true, false].into_iter().filter_map(|h| crate::nurbs::Surface::from_node(self.xt, s, h)).collect(),
+        };
+        let surface = candidates
             .into_iter()
-            .filter_map(|h| crate::nurbs::Surface::from_node(self.xt, s, h))
             .map(|surf| {
                 let worst = loops.iter().flatten().step_by(7).map(|&i| surf.invert(v[i as usize]).1).fold(0.0, f64::max);
                 (worst, surf)
@@ -977,6 +987,47 @@ pub fn solid_cache_mesh(record: &[u8]) -> Option<Mesh> {
     (!mesh.triangles.is_empty()).then_some(mesh)
 }
 
+/// Swept surface (67) covering points whose position along the sweep is
+/// between `lo` and `hi`: one candidate per reading of rational weights.
+fn swept_surfaces(xt: &Xt, s: &Node, lo: f64, hi: f64) -> Option<Vec<crate::nurbs::Surface>> {
+    let dir = unit(s.vector("sweep")?);
+    let section = xt.node(s.ptr("section"))?;
+    Some(
+        [true, false]
+            .into_iter()
+            .filter_map(|h| crate::nurbs::Curve::from_node(xt, section, h))
+            .map(|c| {
+                // p = C(u) + t dir, and the curve's own extent along dir
+                // bounds C(u) . dir (convex hull of its control points).
+                let along = c.points.iter().map(|p| dot([p[0] / p[3], p[1] / p[3], p[2] / p[3]], dir));
+                let (cmin, cmax) = along.fold((f64::MAX, f64::MIN), |(a, b), t| (a.min(t), b.max(t)));
+                crate::nurbs::Surface::swept(c, dir, lo - cmax - 1.0, hi - cmin + 1.0)
+            })
+            .collect(),
+    )
+}
+
+/// Offset of a B-spline surface (60), both signs of the offset (the normal's
+/// orientation is not known), each reading of rational weights.
+fn offset_surfaces(xt: &Xt, s: &Node) -> Option<Vec<crate::nurbs::Surface>> {
+    let base = xt.node(s.ptr("surface"))?;
+    if base.node_type != B_SURFACE {
+        return None;
+    }
+    let d = s.real("offset")? * MM_PER_UNIT;
+    let mut out = Vec::new();
+    for h in [true, false] {
+        if let Some(f) = crate::nurbs::Surface::from_node(xt, base, h) {
+            for sign in [1.0, -1.0] {
+                let mut f = f.clone();
+                f.offset = sign * d;
+                out.push(f);
+            }
+        }
+    }
+    Some(out)
+}
+
 /// Distance from `p` to the surface of a face, for checking meshes (`None`
 /// for surfaces without a distance function).
 pub fn surface_distance(xt: &Xt, face: u16, p: P3) -> Option<f64> {
@@ -997,6 +1048,11 @@ pub fn surface_distance(xt: &Xt, face: u16, p: P3) -> Option<f64> {
             let h = dot(d, a);
             let rho = norm(sub(d, scale(a, h))) - r("major_radius")?;
             ((rho * rho + h * h).sqrt() - r("minor_radius")?).abs()
+        }
+        OFFSET_SURF => offset_surfaces(xt, s)?.iter().map(|f| f.invert(p).1).fold(f64::MAX, f64::min),
+        SWEPT_SURF => {
+            let t = dot(p, unit(s.vector("sweep")?));
+            swept_surfaces(xt, s, t, t)?.iter().map(|f| f.invert(p).1).fold(f64::MAX, f64::min)
         }
         B_SURFACE => [true, false]
             .into_iter()

@@ -189,8 +189,19 @@ traslación z = inferior − elevación de la capa. **Alineación:** los puntos
 guardados son siempre el eje central; en todos los muros con caja válida la caja
 encaja con un muro centrado en esa línea, nunca solo a un lado; no se encontró
 un campo de alineación que cambie la geometría guardada. El cuerpo real, con
-uniones y recortes, está en el sólido CSG hijo (sección 1.15). Falta: componentes,
-aberturas y muros curvos (tipo 89).
+uniones y recortes, está en el sólido CSG hijo (sección 1.15). Falta: componentes
+y aberturas.
+
+**Muros curvos (tipo 89).** Solo hay dos, en Theater (VW2018): inicio (y, x) en
+0x90, fin en 0xA0, centro en 0xB0, ángulo inicial en 0xC0 y barrido en 0xC8 (grados,
+en el marco guardado, del punto final al inicial en sentido antihorario), espesor
+en 0xD4 y tres pares (superior, inferior) desde 0xDC como en los rectos. Los dos
+extremos quedan a la misma distancia del centro (29482,8) y el ángulo más el
+barrido llevan de uno al otro, lo que confirma los campos; el contorno coincide con
+los vértices de la malla Parasolid. El modelo da el eje como `Arc` y el cuerpo como
+`Extrusion` de un sector de corona. Para VW2019+ se supone el mismo bloque 0xE más
+adelante, como en los rectos, sin muestra; el registro solo se acepta si pasa la
+comprobación de radio y barrido.
 En el archivo WallTest los muros no encajan con su caja; falta ver si hay una
 matriz del contenedor (ver 1.9).
 
@@ -342,9 +353,11 @@ Corpus: 4322/4332 cuerpos leídos; 2182 de 2259 sólidos salen como malla cerrad
   lazo 15, arista 16, aleta 17, vértice 18, región 19, punto 29; recta 30, círculo
   31, elipse 32, curva recortada 133, B-curva 134/136, curva sobre superficie 137,
   intersección 38; plano 50, cilindro 51, cono 52, esfera 53, toro 54, barrido 67,
-  B-superficie 124/126; atributos 79–84, 98; listas 70, 74. `ATTRIB_DEF` (80) base:
+  B-superficie 124/126, desfase 60 (`check:c true_offset:l surface:p offset:f
+  scale:f`, sobre una B-superficie); atributos 79–84, 98; listas 70, 74. `ATTRIB_DEF` (80) base:
   `legal_owners` de 15 lógicos (los archivos nuevos lo cambian a 18); `BODY` base
-  lleva un campo `i16` que los nuevos borran. Sin decodificar: 60, 163, 184.
+  lleva un campo `i16` que los nuevos borran. Sin decodificar: 163 y 184 (no empiezan
+  con la cabecera geométrica; 4 bloques de 2871 fallan por ellos).
 - **Topología:** la aleta va del vértice de la aleta anterior (`backward`) a su
   propio `vertex` (26443 casos, ninguno al revés); recorre la curva en su sentido si
   el `sense` de la aleta y el de la curva coinciden. Las caras tienen la cara a la
@@ -367,7 +380,12 @@ Corpus: 4322/4332 cuerpos leídos; 2182 de 2259 sólidos salen como malla cerrad
   cuyo punto medio se aleja de la superficie, con puntos nuevos sobre ella.
   Triángulos cuyo centro queda sobre su superficie (tolerancia 0,1 mm + 5 % del
   lado): planos 100 %, cilindros 98,9 %, esferas 97,6 % (antes 58 %), toros 95,5 %
-  (antes 54 %), B-superficies 96,8 % (antes 50 %).
+  (antes 54 %), B-superficies 96,6 % (antes 50 %), barridos 98,7 %.
+- **Barridos (67) y desfases (60):** el barrido es S(u, t) = C(u) + t · `direction`,
+  con la sección como B-curva, círculo o elipse; se construye como B-superficie de
+  grado (p, 1) con el rango de t sacado de la extensión de la cara. El desfase
+  suma `offset` por la normal unitaria de su B-superficie base; el signo y la
+  lectura de pesos se eligen por el menor residuo de los puntos del borde.
 - **B-superficies (124 → 126):** puntos de control con v variando más rápido
   (`iu · n_v + iv`; con u primero solo 484 de 1490 vértices caen en la superficie,
   con v primero 1464); racionales con peso como cuarta coordenada; nudos = valores
@@ -425,8 +443,8 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
    resultante o solo los parámetros? En parte: muros y losas tienen sus parámetros
    decodificados; el cuerpo calculado está como Parasolid XT en el tipo 114 (secciones
    1.12 y 1.15), ya convertido a malla.
-10. ~~Lectura del Parasolid XT binario~~ (resuelto, sección 1.15). Falta: superficies
-    de barrido (67) y desfase, que se proyectan o se cosen, y los nodos 60, 163 y 184.
+10. ~~Lectura del Parasolid XT binario~~ (resuelto, sección 1.15; barridos y
+    desfases evaluados). Falta: los nodos 163 y 184 (4 bloques).
 11. Parámetros de las operaciones de un operando (16, 17, 19).
 12. Curvas y superficies NURBS (111, 113): ~950 de cada una, casi todas en Payne y
     SkatePark2. Las superficies ya salen como malla desde su caché 114. De las curvas
@@ -443,6 +461,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-29 | Theater, 67 públicos | Muros curvos (89): eje `Arc` y sector de corona, validados por radio. Parasolid: desfase (60) decodificado y evaluado, barridos (67) como B-superficie de grado (p, 1): 98,7 % de sus triángulos sobre la superficie; 2203/2272 cuerpos cerrados. |
 | 2026-11-29 | 67 públicos de GitHub | Capas de hoja (X + 0x2E = 2, 16 capas). B-superficies evaluadas (v varía más rápido); refinamiento de mallas sobre la superficie y toros en ambos sentidos: 96,8 % de triángulos de B-superficie sobre ella (antes 50 %); 2215 cuerpos cerrados. |
 | 2026-11-29 | 67 públicos de GitHub | Parasolid XT leído (4322/4332) y triangulado: mallas cerradas en 2182/2259 sólidos, 972/1000 CSG con malla. Unidades XT × 10000 = mm. Muros: los puntos son el eje central. |
 | 2026-11-28 | 67 públicos de GitHub | UUID persistente de cada objeto en 0x38; ahora es el id del modelo. |

@@ -124,7 +124,7 @@ fn simple_2d_geometry_decodes() {
         }
         let c = vwx_binary::Container::parse(&bytes).unwrap();
         let doc = vwx_binary::document::build(&c, None).unwrap();
-        for o in doc.objects.iter().filter(|o| matches!(o.type_code, 2..=6 | 9 | 10 | 17 | 21 | 24 | 25 | 34 | 40 | 68 | 71)) {
+        for o in doc.objects.iter().filter(|o| matches!(o.type_code, 2..=6 | 9 | 10 | 17 | 21 | 24 | 25 | 34 | 40 | 68 | 71 | 89)) {
             let e = seen.entry(o.type_code).or_default();
             e.0 += 1;
             let ok = match o.geometry.first() {
@@ -144,6 +144,7 @@ fn simple_2d_geometry_decodes() {
     assert!(ratio(6).is_none_or(|r| r > 0.9), "arcs: {seen:?}");
     assert!(ratio(21).is_none_or(|r| r > 0.95), "polylines: {seen:?}");
     assert!(ratio(68).is_none_or(|r| r > 0.9), "walls: {seen:?}");
+    assert!(ratio(89).is_none_or(|r| r > 0.9), "round walls: {seen:?}");
     assert!(ratio(24).is_none_or(|r| r > 0.75), "extrusions: {seen:?}");
     assert!(ratio(71).is_none_or(|r| r > 0.8), "slabs: {seen:?}");
     assert!(ratio(25).is_none_or(|r| r > 0.8), "3D polygons: {seen:?}");

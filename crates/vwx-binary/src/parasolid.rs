@@ -142,6 +142,8 @@ pub mod types {
     pub const CONE: u16 = 52;
     pub const SPHERE: u16 = 53;
     pub const TORUS: u16 = 54;
+    pub const OFFSET_SURF: u16 = 60;
+    pub const SWEPT_SURF: u16 = 67;
     pub const B_SURFACE: u16 = 124;
     pub const NURBS_SURF: u16 = 126;
     pub const TRIMMED_CURVE: u16 = 133;
@@ -193,6 +195,7 @@ fn base_schema(t: u16) -> Option<String> {
                 54 => "centre:v axis:v major_radius:f minor_radius:f x_axis:v",
                 56 => "blend_type:c surface:p2 spine:p range:f2 thumb_weight:f2 boundary:p2 start:p end:p",
                 59 => "boundary:n blend:p",
+                60 => "check:c true_offset:l surface:p offset:f scale:f",
                 67 => "section:p sweep:v scale:f",
                 124 | 134 => "nurbs:p data:p",
                 133 => "basis_curve:p point_1:v point_2:v parm_1:f parm_2:f",

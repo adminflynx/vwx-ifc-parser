@@ -44,6 +44,7 @@ pub const POLYGON_3D: u8 = 25;
 pub const MESH: u8 = 40;
 pub const MESH_FACE: u8 = 41;
 pub const WALL: u8 = 68;
+pub const ROUND_WALL: u8 = 89;
 pub const SYMBOL_INSTANCE: u8 = 15;
 pub const EXTRUDE: u8 = 24;
 pub const SWEEP: u8 = 34;
@@ -194,13 +195,19 @@ pub fn decode_all(rec: &RawRecord<'_>, format_revision: u32) -> Vec<Geometry> {
     if rec.type_code == WALL {
         return wall_stored(rec, format_revision).map(|g| g.map(to_plan).to_vec()).unwrap_or_default();
     }
+    if rec.type_code == ROUND_WALL {
+        return round_wall_stored(rec, format_revision).map(|g| g.map(to_plan).to_vec()).unwrap_or_default();
+    }
     decode(rec, format_revision).into_iter().collect()
 }
 
 /// Absolute z of a wall's base (see [`wall_stored`]).
 pub fn wall_bottom(rec: &RawRecord<'_>, format_revision: u32) -> Option<f64> {
-    (rec.type_code == WALL).then_some(())?;
-    f64_at(rec.data, if is_2019(format_revision) { 0xCF } else { 0xC0 })
+    match rec.type_code {
+        WALL => f64_at(rec.data, if is_2019(format_revision) { 0xCF } else { 0xC0 }),
+        ROUND_WALL => f64_at(rec.data, if is_2019(format_revision) { 0xF2 } else { 0xE4 }),
+        _ => None,
+    }
 }
 
 /// Closed outline of a 2D record used as a profile (extrusions, slabs), in
@@ -512,6 +519,50 @@ pub fn wall_stored(rec: &RawRecord<'_>, format_revision: u32) -> Option<[Geometr
     ])
 }
 
+/// Round wall (type 89). VW2018: start (stored y, x) at 0x90, end at 0xA0,
+/// centre at 0xB0, then the arc as start angle at 0xC0 and sweep at 0xC8 in
+/// the stored frame (from the end point round to the start point), thickness at 0xD4, then three (top, bottom)
+/// pairs from 0xDC like straight walls. VW2019+ is assumed 0xE later, as for
+/// straight walls (no sample); the record is only accepted when start and
+/// end lie at the same distance from the centre and the sweep matches them.
+/// Gives the axis as an arc and the body as an annular sector extruded from
+/// z = 0; [`wall_bottom`] gives the absolute base.
+pub fn round_wall_stored(rec: &RawRecord<'_>, format_revision: u32) -> Option<[Geometry; 2]> {
+    let d = rec.data;
+    let o = if is_2019(format_revision) { 0xE } else { 0 };
+    let pt = |at: usize| Some([f64_at(d, at + o)?, f64_at(d, at + o + 8)?]);
+    let (s, e, c) = (pt(0x90)?, pt(0xA0)?, pt(0xB0)?);
+    let (start, sweep) = (f64_at(d, 0xC0 + o)?, f64_at(d, 0xC8 + o)?);
+    let thickness = f64_at(d, 0xD4 + o)?;
+    let height = f64_at(d, 0xDC + o)? - f64_at(d, 0xE4 + o)?;
+    let r = (s[0] - c[0]).hypot(s[1] - c[1]);
+    let tol = 1e-6 * r.max(1.0) + 1e-3;
+    let at = |a: f64, p: [f64; 2]| (c[0] + r * a.cos() - p[0]).abs() <= tol && (c[1] + r * a.sin() - p[1]).abs() <= tol;
+    // The arc runs counter-clockwise in the stored frame from the end point
+    // to the start point.
+    let a0 = start.to_radians();
+    let end_ok = at(a0, e) && at(a0 + sweep.to_radians(), s);
+    let sane = r.is_finite() && r > 0.0 && sweep.abs() > 0.0 && sweep.abs() <= 360.0;
+    if !sane || !end_ok || !(thickness > 0.0 && thickness < 2.0 * r) || height.is_nan() || height < 0.0 {
+        return None;
+    }
+    let n = ((sweep.abs() / 5.0).ceil() as usize).clamp(2, 72);
+    let ring = |radius: f64| -> Vec<[f64; 2]> {
+        (0..=n)
+            .map(|i| {
+                let a = a0 + sweep.to_radians() * i as f64 / n as f64;
+                [c[0] + radius * a.cos(), c[1] + radius * a.sin()]
+            })
+            .collect()
+    };
+    let mut profile = ring(r + thickness / 2.0);
+    profile.extend(ring(r - thickness / 2.0).into_iter().rev());
+    Some([
+        Geometry::Arc { center: [c[0], c[1], 0.0], radius: r, start_deg: start, sweep_deg: sweep },
+        Geometry::Extrusion { profile, holes: Vec::new(), depth: height },
+    ])
+}
+
 /// Decodes the geometry of lines, rectangles, ovals, polygons, arcs and
 /// polylines in the stored (y, x) frame. Returns `None` for other types or
 /// when the data does not pass the consistency checks (points inside the
@@ -785,6 +836,28 @@ mod tests {
         let g = decode_all(&raw(&d), 0x9e0);
         assert!(matches!(&g[1], Geometry::Extrusion { depth, .. } if *depth == 3000.0));
         assert_eq!(wall_bottom(&raw(&d), 0x9e0), Some(3550.0));
+    }
+
+    #[test]
+    fn round_wall_is_an_arc_and_an_annular_sector() {
+        // VW2018 sample: radius 29482.8, 16.09 deg, 295.275 thick, -914.4 to 13716.
+        let mut d = vec![0u8; 0x150];
+        d[0x19] = ROUND_WALL;
+        let v: [f64; 8] = [-8786.247862283384, 9912.604361157464, -900.9341811365721, 7486.353997727678, -13428.784615384606, -19202.399999999972, 64.85437679744231, 16.085788467010648];
+        for (i, v) in v.into_iter().enumerate() {
+            d[0x90 + 8 * i..0x98 + 8 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        for (o, v) in [(0xD4, 295.275), (0xDC, 13716.0), (0xE4, -914.4)] {
+            d[o..o + 8].copy_from_slice(&f64::to_le_bytes(v));
+        }
+        let g = decode_all(&raw(&d), 0x9c0);
+        let Geometry::Arc { radius, start_deg, sweep_deg, .. } = g[0] else { panic!("{g:?}") };
+        assert!((radius - 29482.82).abs() < 0.01 && (start_deg - 25.1456).abs() < 1e-3 && (sweep_deg + 16.0858).abs() < 1e-3);
+        assert!(matches!(&g[1], Geometry::Extrusion { depth, .. } if *depth == 14630.4));
+        assert_eq!(wall_bottom(&raw(&d), 0x9c0), Some(-914.4));
+        // A sweep that does not reach the start point is rejected.
+        d[0xC8..0xD0].copy_from_slice(&20.0f64.to_le_bytes());
+        assert!(decode_all(&raw(&d), 0x9c0).is_empty());
     }
 
     #[test]
