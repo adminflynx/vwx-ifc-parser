@@ -24,6 +24,8 @@
 //!           each field at its value offset:
 //!             integer  i32
 //!             boolean  u8 (0/1) in a slot of 2 or 4 bytes
+//!             class, material, fill, pen style, texture, symbol: i32 reference (-1 none)
+//!             pen weight u8, colour u16
 //!             real     f64 (+2 bytes)
 //!             text     u32 byte length, u32 offset from S of a UTF-16LE string
 //! ```
@@ -128,8 +130,7 @@ impl Format {
             let o = s + f.value_offset as usize;
             let v = match FieldType::from_code(f.type_code) {
                 FieldType::Text | FieldType::PopupMenu | FieldType::RadioButton | FieldType::StaticText
-                | FieldType::ClassPopup | FieldType::LayerPopup | FieldType::Class | FieldType::Material
-                | FieldType::Symbol | FieldType::Texture | FieldType::Fill => {
+                | FieldType::ClassPopup | FieldType::LayerPopup => {
                     let len = u32_at(d, o)? as usize;
                     let off = u32_at(d, o + 4)? as usize;
                     if off < fixed || !len.is_multiple_of(2) || s + off + len > d.len() {
@@ -140,7 +141,11 @@ impl Format {
                     Value::Text(String::from_utf16_lossy(&units))
                 }
                 FieldType::Boolean => Value::Bool(*d.get(o)? != 0),
-                FieldType::Integer => Value::Int(i32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?) as i64),
+                // Resource and attribute references are 4-byte indices (-1: none).
+                FieldType::Integer | FieldType::Class | FieldType::Material | FieldType::Fill | FieldType::PenStyle
+                | FieldType::Texture | FieldType::Symbol => Value::Int(i32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?) as i64),
+                FieldType::PenWeight => Value::Int(*d.get(o)? as i64),
+                FieldType::Color => Value::Int(u16::from_le_bytes(d.get(o..o + 2)?.try_into().ok()?) as i64),
                 FieldType::Real | FieldType::CoordDisp | FieldType::CoordLocX | FieldType::CoordLocY
                 | FieldType::Angle | FieldType::Area | FieldType::Volume => {
                     let x = f64::from_le_bytes(d.get(o..o + 8)?.try_into().ok()?);
@@ -162,8 +167,10 @@ impl Format {
 /// Bytes used by one value slot, by field type.
 fn slot_size(type_code: u16) -> usize {
     match FieldType::from_code(type_code) {
-        FieldType::Integer => 4,
-        FieldType::Boolean => 2,
+        FieldType::Integer | FieldType::Class | FieldType::Material | FieldType::Fill | FieldType::PenStyle
+        | FieldType::Texture | FieldType::Symbol | FieldType::Other(16) => 4,
+        FieldType::Boolean | FieldType::Color => 2,
+        FieldType::PenWeight => 1,
         FieldType::Real | FieldType::CoordDisp | FieldType::CoordLocX | FieldType::CoordLocY | FieldType::Angle | FieldType::Area | FieldType::Volume => 10,
         _ => 8,
     }

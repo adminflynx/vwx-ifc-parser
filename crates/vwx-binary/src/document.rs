@@ -336,6 +336,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                     symbol: symbol_ref(r, h.format_revision).and_then(|k| names.get(k)).map(str::to_string),
                     transform: crate::geometry::transform(r, h.format_revision),
                     geometry: crate::geometry::decode_all(r, h.format_revision),
+                    opening: None,
                 });
             }
             _ => {}
@@ -347,7 +348,83 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
     build_extrusions(&mut doc, &recs, &object_of, h.format_revision);
     build_booleans(&mut doc, &recs, &id_of, h.format_revision);
     attach_bodies(&mut doc, bodies);
+    find_openings(&mut doc);
     Ok(doc)
+}
+
+/// Doors, windows and symbols whose parent is a wall become openings in it.
+/// Inserts sit on the wall axis in the wall's plan frame: the offset is the
+/// projection of the insert's origin on the axis, which is the centre of the
+/// opening. Size is the plug-in's rough opening ([`rough_opening`], else
+/// `Width` and `Height`); a window's `Elevation` is its head or its sill
+/// depending on `ElevationSetAt`.
+fn find_openings(doc: &mut Document) {
+    use crate::geometry::{ROUND_WALL, WALL};
+    let axes: BTreeMap<String, Geometry> = doc
+        .objects
+        .iter()
+        .filter(|o| o.type_code == WALL as u16 || o.type_code == ROUND_WALL as u16)
+        .filter_map(|o| Some((o.id.clone(), o.geometry.first()?.clone())))
+        .collect();
+    for o in doc.objects.iter_mut() {
+        let (Some(host), Some(t)) = (o.parent.as_ref(), o.transform.as_ref()) else { continue };
+        let Some(axis) = axes.get(host) else { continue };
+        if !(o.type_code == 86 || o.type_code == crate::geometry::SYMBOL_INSTANCE as u16) {
+            continue;
+        }
+        let Some(offset) = along_axis(axis, [t.matrix[0][3], t.matrix[1][3]]) else { continue };
+        let real = |k: &str| match o.parameters.get(k) {
+            Some(Value::Real(v)) => Some(*v),
+            Some(Value::Int(v)) => Some(*v as f64),
+            _ => None,
+        };
+        let (width, height) = rough_opening(real("RoughOpeningArea"), real("RoughOpeningPerimater"), real("Width"))
+            .map_or((real("Width"), real("Height")), |(w, h)| (Some(w), Some(h)));
+        let sill = match o.plugin_name.as_deref() {
+            Some("Door") => Some(0.0),
+            Some("Window") => real("Elevation").map(|e| {
+                let head = matches!(o.parameters.get("ElevationSetAt"), Some(Value::Text(t)) if t.contains("Head"));
+                if head { e - height.unwrap_or(0.0) } else { e }
+            }),
+            _ => None,
+        };
+        o.opening = Some(vwx_model::Opening { host: host.clone(), offset, width, height, sill });
+    }
+}
+
+/// Rough opening of a door or window from its area and perimeter (the plug-in
+/// keeps no width and height for it): the two sides are the roots of
+/// `x² − (P/2)·x + A`, the width being the one closer to the leaf `Width`.
+/// Depending on the version the rough opening adds the shim gaps or the jamb
+/// width to the leaf, so this beats any fixed rule.
+fn rough_opening(area: Option<f64>, perimeter: Option<f64>, width: Option<f64>) -> Option<(f64, f64)> {
+    let (a, half) = (area?, perimeter? / 2.0);
+    let disc = half * half - 4.0 * a;
+    if a <= 0.0 || disc < 0.0 {
+        return None;
+    }
+    let (x, y) = ((half + disc.sqrt()) / 2.0, (half - disc.sqrt()) / 2.0);
+    let w = width.unwrap_or(y);
+    Some(if (x - w).abs() < (y - w).abs() { (x, y) } else { (y, x) })
+}
+
+/// Distance along a wall axis (line or arc) of the point's projection, if it
+/// falls on the axis (with 1 mm of slack).
+fn along_axis(axis: &Geometry, p: [f64; 2]) -> Option<f64> {
+    match axis {
+        Geometry::Line { start, end } => {
+            let d = [end[0] - start[0], end[1] - start[1]];
+            let len = d[0].hypot(d[1]);
+            let t = ((p[0] - start[0]) * d[0] + (p[1] - start[1]) * d[1]) / len;
+            (len > 0.0 && (-1.0..=len + 1.0).contains(&t)).then_some(t.clamp(0.0, len))
+        }
+        Geometry::Arc { center, radius, start_deg, sweep_deg } => {
+            let a = (p[1] - center[1]).atan2(p[0] - center[0]).to_degrees();
+            let rel = if *sweep_deg >= 0.0 { (a - start_deg).rem_euclid(360.0) } else { (start_deg - a).rem_euclid(360.0) };
+            (rel <= sweep_deg.abs() + 1e-6).then_some(rel.to_radians() * radius)
+        }
+        _ => None,
+    }
 }
 
 /// Record type of the solid cache (wireframe + Parasolid body).
@@ -605,6 +682,24 @@ mod tests {
         let mut sheet = layer(0x20E, 1000.0);
         sheet[0x20E + 0x2E] = 2;
         assert_eq!(levels(&sheet).3, LayerKind::Sheet);
+    }
+
+    #[test]
+    fn rough_opening_from_area_and_perimeter() {
+        // Bedlam door: leaf 762 wide, rough opening 787.4 x 1993.7 (12.7 shims).
+        let (w, h) = rough_opening(Some(1569839.38), Some(5562.2), Some(762.0)).unwrap();
+        assert!((w - 787.4).abs() < 1e-3 && (h - 1993.7).abs() < 1e-3);
+        assert_eq!(rough_opening(Some(1.0), Some(1.0), None), None);
+    }
+
+    #[test]
+    fn openings_are_placed_along_lines_and_arcs() {
+        let line = Geometry::Line { start: [0.0, 0.0, 0.0], end: [0.0, 1579.0, 0.0] };
+        assert_eq!(along_axis(&line, [0.0, 873.0]), Some(873.0));
+        assert_eq!(along_axis(&line, [0.0, 2000.0]), None);
+        let arc = Geometry::Arc { center: [0.0, 0.0, 0.0], radius: 1000.0, start_deg: 90.0, sweep_deg: -90.0 };
+        let d = along_axis(&arc, [45f64.to_radians().cos() * 1000.0, 45f64.to_radians().sin() * 1000.0]).unwrap();
+        assert!((d - 1000.0 * std::f64::consts::FRAC_PI_4).abs() < 1e-9);
     }
 
     #[test]

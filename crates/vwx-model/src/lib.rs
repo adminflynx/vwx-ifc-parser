@@ -226,6 +226,29 @@ pub struct Object {
     pub transform: Option<Transform>,
     #[serde(default)]
     pub geometry: Vec<Geometry>,
+    /// Set on doors, windows and other objects inserted in a wall (their
+    /// `parent`): where the opening sits and how large it is
+    /// (`IfcOpeningElement` + `IfcRelFillsElement`).
+    #[serde(default)]
+    pub opening: Option<Opening>,
+}
+
+/// An object inserted in a wall. Lengths in mm.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Opening {
+    /// Id of the host wall.
+    pub host: String,
+    /// Distance from the start of the wall axis to the insert's centre,
+    /// measured along the axis (arc length for round walls).
+    pub offset: f64,
+    /// Rough opening width and height (plug-in `Width` / `Height`).
+    #[serde(default)]
+    pub width: Option<f64>,
+    #[serde(default)]
+    pub height: Option<f64>,
+    /// Bottom of the opening above the wall base (0 for doors).
+    #[serde(default)]
+    pub sill: Option<f64>,
 }
 
 impl Object {

@@ -25,6 +25,7 @@ a 31 (2026). La lista de archivos usados está en `samples/private/public/MANIFE
 
 | Offset | Tipo | Contenido |
 |---|---|---|
+| 2026-11-29 | bedlam, WallTest, Theater | Ranuras de campos de registro (material, textura, símbolo, clase, relleno: `i32`; color `u16`; grosor `u8`): las puertas y ventanas VW2025+ ya tienen parámetros (8528/8528 plug-ins). Aberturas en muros: posición por el eje y vano bruto por área y perímetro, 81/81 coinciden con la malla del muro. |
 | 2026-11-29 | Theater (mikebru) | Nodos XT 163 y 184 = formas de hélice de superficie y curva (rosca de 20 vueltas, paso 1,27 mm): 4332/4332 cuerpos leídos. |
 | 0x00 | u32 | Revisión de formato = longitud del bloque de prefijo (0x858 VW13, 0x8a8 VW21, 0x9c0 VW23, 0x9d4 VW24, 0x9e0 VW26+) |
 | 0x04 | u32 | Siempre 0 |
@@ -92,8 +93,14 @@ Ver `crates/vwx-binary/src/recordfmt.rs`. Resumen:
   `u32 N`; los campos empiezan en `P+0x10`, 136 bytes cada uno:
   `u16 tipo, u16 offset del valor, u16, u16, nombre UTF-16LE de 64 unidades`.
   El registro mide exactamente `P + 0x10 + N×136`.
-* Tipos de campo vistos: 1 entero, 2 booleano, 3 real (10 bytes), 4 texto (8 bytes),
-  7 coordenada (10 bytes).
+* Tipos de campo vistos y su ranura (medida por la distancia entre offsets en todos
+  los formatos del corpus): 1 entero (4), 2 booleano (2), 3 real (10), 4 texto (8),
+  7/10/11 coordenadas, 20 ángulo, 21 área, 22 volumen (10), 8/9/14/18/19 menús y
+  textos (8); 16, 23 clase, 24 material, 25 relleno, 26 estilo de línea, 29 textura
+  y 30 símbolo son referencias `i32` (4, −1 = ninguna); 27 grosor de línea `u8` (1)
+  y 28 color `u16` (2). Leer materiales y texturas como texto hacía fallar los 7200
+  bytes del registro `Door` de VW2025+ (672 campos); con las ranuras correctas
+  todos los plug-ins del corpus tienen nombre y parámetros (8528/8528).
 * Registro: `u32 índice del formato` en `P`; bloque de valores en `P+6` (VW2018)
   o `P+8` (VW2021+); cada campo en su offset; los textos son
   `u32 longitud en bytes, u32 offset desde el inicio del bloque` hacia una zona de
@@ -191,7 +198,21 @@ guardados son siempre el eje central; en todos los muros con caja válida la caj
 encaja con un muro centrado en esa línea, nunca solo a un lado; no se encontró
 un campo de alineación que cambie la geometría guardada. El cuerpo real, con
 uniones y recortes, está en el sólido CSG hijo (sección 1.15). Falta: componentes
-y aberturas.
+(capas del muro).
+
+**Aberturas.** Las puertas, ventanas y símbolos insertados en un muro son hijos
+del muro, con su origen sobre el eje y su eje x a lo largo del muro (en los 81
+casos del corpus). El modelo les pone `opening`: muro anfitrión, distancia a lo
+largo del eje hasta el centro, ancho, alto y antepecho. El vano bruto no se guarda
+como ancho y alto: se obtiene de `RoughOpeningArea` y `RoughOpeningPerimater`
+(raíces de x² − (P/2)·x + A, el ancho es la más cercana a `Width`), porque según la
+versión suma al `Width` de la hoja las holguras (`LeftShimGap`/`RightShimGap`,
+bedlam: 762 → 787,4) o dos veces `JambWidth` (Theater VW2018: 12192 → 12230,1). Las
+puertas arrancan en la base del muro; en las ventanas `Elevation` es el dintel o el
+antepecho según `ElevationSetAt`. Comprobado contra el cuerpo Parasolid del muro:
+los dos lados y el dintel de las 81 aberturas son vértices de la malla. Los
+símbolos (`Bedlam Door`) y los `WallFeature` (rebajes) quedan con posición y sin
+medidas.
 
 **Muros curvos (tipo 89).** Solo hay dos, en Theater (VW2018): inicio (y, x) en
 0x90, fin en 0xA0, centro en 0xB0, ángulo inicial en 0xC0 y barrido en 0xC8 (grados,

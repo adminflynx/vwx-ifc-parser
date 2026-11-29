@@ -249,7 +249,7 @@ fn plugin_objects_get_their_name_and_parameters() {
         }
     }
     eprintln!("plug-in objects with name and parameters: {named}/{n}");
-    assert!(named * 10 >= n * 8, "{named}/{n}");
+    assert!(named * 100 >= n * 99, "{named}/{n}");
 }
 
 #[test]
@@ -412,4 +412,46 @@ fn csg_solids_get_their_evaluated_mesh() {
     eprintln!("CSG solids with a mesh: {meshed}/{csg}; differences within their base: {inside}/{differences}");
     assert!(csg == 0 || meshed * 100 >= csg * 90, "{meshed}/{csg}");
     assert!(differences == 0 || inside * 100 >= differences * 75, "{inside}/{differences}");
+}
+
+/// Doors and windows in walls: the sides of the opening (offset ± width / 2
+/// along the axis) and its head (sill + height) must be vertices of the
+/// wall's evaluated body.
+#[test]
+fn wall_openings_match_the_wall_body() {
+    use vwx_model::Geometry;
+    let (mut n, mut ok) = (0, 0);
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(c) = vwx_binary::Container::parse(&bytes) else { continue };
+        let Ok(doc) = vwx_binary::document::build(&c, None) else { continue };
+        for o in &doc.objects {
+            let Some(op) = o.opening.as_ref() else { continue };
+            let (Some(w), Some(h)) = (op.width, op.height) else { continue };
+            let wall = doc.objects.iter().find(|x| x.id == op.host).unwrap();
+            let Some(Geometry::Line { start, end }) = wall.geometry.first() else { continue };
+            // The body is on the wall or on its CSG child.
+            let verts: Vec<[f64; 3]> = doc
+                .objects
+                .iter()
+                .filter(|k| k.id == wall.id || (k.parent.as_ref() == Some(&wall.id) && k.opening.is_none()))
+                .flat_map(|k| k.geometry.iter())
+                .filter_map(|g| if let Geometry::Mesh { vertices, .. } = g { Some(vertices.iter().copied()) } else { None })
+                .flatten()
+                .collect();
+            if verts.is_empty() {
+                continue;
+            }
+            n += 1;
+            let d = [end[0] - start[0], end[1] - start[1]];
+            let len = d[0].hypot(d[1]);
+            let along = |v: &[f64; 3]| ((v[0] - start[0]) * d[0] + (v[1] - start[1]) * d[1]) / len;
+            let side = |x: f64| verts.iter().filter(|v| (along(v) - x).abs() < 2.0).map(|v| v[2]).collect::<Vec<_>>();
+            let (a, b) = (side(op.offset - w / 2.0), side(op.offset + w / 2.0));
+            let top = op.sill.unwrap_or(0.0) + h;
+            ok += usize::from(!b.is_empty() && a.iter().any(|z| (z - top).abs() < 2.0));
+        }
+    }
+    eprintln!("wall openings matching the body: {ok}/{n}");
+    assert!(n == 0 || ok * 10 >= n * 9, "{ok}/{n}");
 }
