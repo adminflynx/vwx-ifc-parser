@@ -411,8 +411,12 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
     B-superficies (hoy se proyectan o se cosen) y los nodos 60, 163 y 184.
 11. Parámetros de las operaciones de un operando (16, 17, 19).
 12. Curvas y superficies NURBS (111, 113): ~950 de cada una, casi todas en Payne y
-    SkatePark2. Las superficies ya salen como malla desde su caché 114; falta leer los
-    puntos de control del propio registro y las curvas 111.
+    SkatePark2. Las superficies ya salen como malla desde su caché 114. De las curvas
+    111, 923 de 953 son hijas de una superficie 113 y tienen coordenadas en [0, 1]:
+    son curvas de recorte en el espacio de parámetros, ya aplicadas en la malla. Cada
+    tramo es `{u32 puntos, u32 nudos, u32 grado, u32}` seguido de los puntos
+    (x, y, z, peso) y los nudos en `f64`. Falta: la cabecera previa (cambia según la
+    versión) y las 30 curvas sueltas dentro de grupos.
 13. Elevación de capa antes de VW2026 y capas de hoja frente a diseño: no aparecen en
     el bloque de la capa (sección 1.8b); quizá en otro registro.
 
