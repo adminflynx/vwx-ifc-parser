@@ -25,6 +25,7 @@ a 31 (2026). La lista de archivos usados está en `samples/private/public/MANIFE
 
 | Offset | Tipo | Contenido |
 |---|---|---|
+| 2026-11-29 | bedlam, WallTest | Función de las capas (`u16` antes de la clase). Vanos de símbolos y rebajes leídos del cuerpo del muro: todas las aberturas con tamaño y antepecho. |
 | 2026-11-29 | WallTest, Theater, bedlam | Componentes de muro (tipo 69, propio o del estilo 127): nombre, clase, material y bordes; 265/265 muros cubiertos por sus capas. |
 | 2026-11-29 | bedlam, WallTest, Theater | Ranuras de campos de registro (material, textura, símbolo, clase, relleno: `i32`; color `u16`; grosor `u8`): las puertas y ventanas VW2025+ ya tienen parámetros (8528/8528 plug-ins). Aberturas en muros: posición por el eje y vano bruto por área y perímetro, 81/81 coinciden con la malla del muro. |
 | 2026-11-29 | Theater (mikebru) | Nodos XT 163 y 184 = formas de hélice de superficie y curva (rosca de 20 vueltas, paso 1,27 mm): 4332/4332 cuerpos leídos. |
@@ -205,7 +206,9 @@ uniones y recortes, está en el sólido CSG hijo (sección 1.15).
 0xF7 del muro (VW2019+). También cuelga de losas (71), plug-ins (86) y estilos 102 y
 107. Tiene un `u16` con el número de capas y luego capas de tamaño fijo. Cada capa
 empieza con su nombre (UTF-16, 64 unidades; tras el NUL queda basura de memoria) y
-lleva `u16` función, `u32` clase, `u32` material (índices de la tabla de nombres) y
+lleva `u16` función (0 ninguna, 1 portante, 2 aislamiento, 3 acabado interior,
+4 acabado exterior, 5 cámara de aire; deducido de los nombres y clases de 205
+capas, incluidas las japonesas), `u32` clase, `u32` material (índices de la tabla de nombres) y
 dos `f64`: el borde exterior y el interior, medidos desde el eje y positivos a la
 izquierda del sentido de dibujo.
 
@@ -233,8 +236,12 @@ bedlam: 762 → 787,4) o dos veces `JambWidth` (Theater VW2018: 12192 → 12230,
 puertas arrancan en la base del muro; en las ventanas `Elevation` es el dintel o el
 antepecho según `ElevationSetAt`. Comprobado contra el cuerpo Parasolid del muro:
 los dos lados y el dintel de las 81 aberturas son vértices de la malla. Los
-símbolos (`Bedlam Door`) y los `WallFeature` (rebajes) quedan con posición y sin
-medidas.
+símbolos (`Bedlam Door`) y los `WallFeature` (rebajes) no tienen parámetros de
+tamaño: su vano se lee del propio cuerpo del muro. Las jambas son los planos de
+vértices más cercanos a cada lado de la inserción, y el antepecho y el dintel son
+las alturas comunes a las dos jambas que no son la base ni la coronación del muro.
+Así salen las 8 puertas `Bedlam Door` (800 × 2300 con antepecho 400, centradas en
+el origen del símbolo, que está a media altura del vano) y los 2 rebajes.
 
 **Muros curvos (tipo 89).** Solo hay dos, en Theater (VW2018): inicio (y, x) en
 0x90, fin en 0xA0, centro en 0xB0, ángulo inicial en 0xC0 y barrido en 0xC8 (grados,

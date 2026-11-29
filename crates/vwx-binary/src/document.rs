@@ -368,6 +368,21 @@ fn find_openings(doc: &mut Document) {
         .filter(|o| o.type_code == WALL as u16 || o.type_code == ROUND_WALL as u16)
         .filter_map(|o| Some((o.id.clone(), o.geometry.first()?.clone())))
         .collect();
+    // Body vertices of each wall: its own meshes and those of its children
+    // that are not inserts (the CSG solid that carries the cut body).
+    let insert = |o: &Object| o.type_code == 86 || o.type_code == crate::geometry::SYMBOL_INSTANCE as u16;
+    let mut bodies: BTreeMap<String, Vec<[f64; 3]>> = BTreeMap::new();
+    for o in &doc.objects {
+        let host = if axes.contains_key(&o.id) { Some(&o.id) } else { o.parent.as_ref().filter(|p| axes.contains_key(*p) && !insert(o)) };
+        if let Some(h) = host {
+            let v = bodies.entry(h.clone()).or_default();
+            for g in &o.geometry {
+                if let Geometry::Mesh { vertices, .. } = g {
+                    v.extend_from_slice(vertices);
+                }
+            }
+        }
+    }
     for o in doc.objects.iter_mut() {
         let (Some(host), Some(t)) = (o.parent.as_ref(), o.transform.as_ref()) else { continue };
         let Some(axis) = axes.get(host) else { continue };
@@ -390,14 +405,57 @@ fn find_openings(doc: &mut Document) {
             }),
             _ => None,
         };
-        o.opening = Some(vwx_model::Opening { host: host.clone(), offset, width, height, sill });
+        let mut opening = vwx_model::Opening { host: host.clone(), offset, width, height, sill };
+        if opening.width.is_none() {
+            if let (Geometry::Line { start, end }, Some(body)) = (axis, bodies.get(host)) {
+                if let Some(cut) = hole_in_body(body, *start, *end, offset) {
+                    opening = vwx_model::Opening { host: host.clone(), ..cut };
+                }
+            }
+        }
+        o.opening = Some(opening);
     }
+}
+
+/// Opening of an insert without size parameters (symbols, wall features),
+/// read from the wall's evaluated body: the closest vertex planes along the
+/// axis on each side of the insert are the jambs, and the heights shared by
+/// both jambs other than the wall's top and bottom are the sill and head
+/// (a door reaching the floor has only a head). Straight walls only.
+fn hole_in_body(body: &[[f64; 3]], start: [f64; 3], end: [f64; 3], at: f64) -> Option<vwx_model::Opening> {
+    let d = [end[0] - start[0], end[1] - start[1]];
+    let len = d[0].hypot(d[1]);
+    if len <= 0.0 || body.is_empty() {
+        return None;
+    }
+    let along = |v: &[f64; 3]| ((v[0] - start[0]) * d[0] + (v[1] - start[1]) * d[1]) / len;
+    let left = body.iter().map(along).filter(|&x| x < at - 1.0).fold(f64::MIN, f64::max);
+    let right = body.iter().map(along).filter(|&x| x > at + 1.0).fold(f64::MAX, f64::min);
+    if left <= 0.5 || right >= len - 0.5 {
+        return None;
+    }
+    let heights = |x: f64| {
+        let mut z: Vec<f64> = body.iter().filter(|v| (along(v) - x).abs() < 0.5).map(|v| v[2]).collect();
+        z.sort_by(f64::total_cmp);
+        z.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        z
+    };
+    let (zl, zr) = (heights(left), heights(right));
+    let bottom = body.iter().map(|v| v[2]).fold(f64::MAX, f64::min);
+    let top = body.iter().map(|v| v[2]).fold(f64::MIN, f64::max);
+    let inner: Vec<f64> = zl.into_iter().filter(|z| zr.iter().any(|w| (w - z).abs() < 0.5) && z - bottom > 0.5 && top - z > 0.5).collect();
+    let (sill, head) = match inner[..] {
+        [h] => (bottom, h),
+        [s, h] => (s, h),
+        _ => return None,
+    };
+    Some(vwx_model::Opening { host: String::new(), offset: (left + right) / 2.0, width: Some(right - left), height: Some(head - sill), sill: Some(sill - bottom) })
 }
 
 /// Component list (type 69), child of a wall, a wall style (127), a slab or
 /// a plug-in: u16 count, then fixed-size components that each start with a
 /// 64-unit UTF-16 name and hold u16 function, u32 class and u32 material
-/// (name-table indices) and f64 outer and inner offsets from the axis. The
+/// (name-table indices; the function is the u16 just before the class) and f64 outer and inner offsets from the axis. The
 /// header, component size and field position change with the version
 /// (VW2026: count at 0x50, 0x128 per component, offsets at +0x9A; VW2022:
 /// count at 0x48, 0x118, +0x8A), so they are found by requiring the layers
@@ -436,6 +494,7 @@ pub fn wall_components(r: &RawRecord<'_>, names: &NameTable) -> Option<Vec<vwx_m
                             name: String::from_utf16_lossy(&units),
                             class: name_of(b + k - 8),
                             material: name_of(b + k - 4),
+                            function: u16::from_le_bytes([d[b + k - 10], d[b + k - 9]]),
                             outer: f(b + k).unwrap(),
                             inner: f(b + k + 8).unwrap(),
                         }
@@ -785,6 +844,7 @@ mod tests {
             for (j, u) in name.encode_utf16().enumerate() {
                 d[b + 2 * j..b + 2 * j + 2].copy_from_slice(&u.to_le_bytes());
             }
+            d[b + 0x90] = 4 - i as u8 * 3; // exterior finish, then load-bearing
             d[b + 0x9A..b + 0xA2].copy_from_slice(&f64::to_le_bytes(outer));
             d[b + 0xA2..b + 0xAA].copy_from_slice(&f64::to_le_bytes(inner));
         }
@@ -792,6 +852,7 @@ mod tests {
         let c = wall_components(&r, &NameTable::default()).unwrap();
         assert_eq!(c.len(), 2);
         assert_eq!((c[0].name.as_str(), c[0].outer, c[0].inner, c[1].inner), ("Brick", 125.0, 15.0, -125.0));
+        assert_eq!((c[0].function, c[1].function), (4, 1));
     }
 
     #[test]

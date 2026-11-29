@@ -420,13 +420,15 @@ fn csg_solids_get_their_evaluated_mesh() {
 #[test]
 fn wall_openings_match_the_wall_body() {
     use vwx_model::Geometry;
-    let (mut n, mut ok) = (0, 0);
+    let (mut n, mut ok, mut all, mut sized) = (0, 0, 0, 0);
     for f in corpus() {
         let bytes = std::fs::read(&f).unwrap();
         let Ok(c) = vwx_binary::Container::parse(&bytes) else { continue };
         let Ok(doc) = vwx_binary::document::build(&c, None) else { continue };
         for o in &doc.objects {
             let Some(op) = o.opening.as_ref() else { continue };
+            all += 1;
+            sized += usize::from(op.width.is_some() && op.height.is_some() && op.sill.is_some());
             let (Some(w), Some(h)) = (op.width, op.height) else { continue };
             let wall = doc.objects.iter().find(|x| x.id == op.host).unwrap();
             let Some(Geometry::Line { start, end }) = wall.geometry.first() else { continue };
@@ -452,8 +454,9 @@ fn wall_openings_match_the_wall_body() {
             ok += usize::from(!b.is_empty() && a.iter().any(|z| (z - top).abs() < 2.0));
         }
     }
-    eprintln!("wall openings matching the body: {ok}/{n}");
+    eprintln!("wall openings matching the body: {ok}/{n}; with size and sill: {sized}/{all}");
     assert!(n == 0 || ok * 10 >= n * 9, "{ok}/{n}");
+    assert!(all == 0 || sized * 100 >= all * 95, "{sized}/{all}");
 }
 
 /// Wall components tile the wall: from `outer` of the first to `inner` of
