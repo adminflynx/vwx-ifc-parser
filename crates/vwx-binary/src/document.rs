@@ -233,6 +233,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
     let mut layer_of: Vec<Option<String>> = vec![None; recs.len()];
     // Symbol definition (index into doc.symbol_definitions) containing each record.
     let mut symdef_of: Vec<Option<usize>> = vec![None; recs.len()];
+    let mut bodies: Vec<(String, crate::xtmesh::Mesh)> = Vec::new();
     let model_ancestor = |i: usize, object_of: &Vec<Option<usize>>| {
         let mut cur = parent[i];
         while let Some(p) = cur {
@@ -295,6 +296,13 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                 let Some(values) = fmt.values(r) else { continue };
                 attach_record(obj, fmt_name, plugin_formats.contains(&idx), values);
             }
+            _ if r.type_code == SOLID_CACHE => {
+                // Evaluated body (Parasolid) of the closest model object.
+                let Some(oi) = model_ancestor(i, &object_of) else { continue };
+                if let Some(mesh) = crate::xtmesh::solid_cache_mesh(r.data) {
+                    bodies.push((doc.objects[oi].id.clone(), mesh));
+                }
+            }
             _ if r.type_code == crate::geometry::MESH_FACE => {
                 let (Some(oi), Some(face)) = (model_ancestor(i, &object_of), crate::geometry::mesh_face(r, h.format_revision)) else { continue };
                 if let Some(Geometry::Mesh { vertices, faces }) = doc.objects[oi].geometry.first_mut() {
@@ -338,7 +346,57 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
     place_walls(&mut doc, &recs, &object_of, h.format_revision);
     build_extrusions(&mut doc, &recs, &object_of, h.format_revision);
     build_booleans(&mut doc, &recs, &id_of, h.format_revision);
+    attach_bodies(&mut doc, bodies);
     Ok(doc)
+}
+
+/// Record type of the solid cache (wireframe + Parasolid body).
+const SOLID_CACHE: u8 = 114;
+const GROUP: u16 = 11;
+
+/// Parasolid bodies are given in the frame of the object's parent (they
+/// include the object's own transform), with z absolute (layer elevation
+/// included) when no ancestor carries a transform;
+/// bring each into its object's frame and add it as a triangle mesh.
+fn attach_bodies(doc: &mut Document, bodies: Vec<(String, crate::xtmesh::Mesh)>) {
+    for (id, mesh) in bodies {
+        let Some(oi) = doc.objects.iter().position(|o| o.id == id) else { continue };
+        // Groups inside walls cache the wall's component pieces and face
+        // sheets; the wall's body is the CSG solid next to them.
+        let parent_type = doc.objects[oi].parent.as_deref().and_then(|p| doc.object(p)).map(|p| p.type_code);
+        if doc.objects[oi].type_code == GROUP && parent_type == Some(crate::geometry::WALL as u16) {
+            continue;
+        }
+        let own = doc.objects[oi].transform.unwrap_or(vwx_model::Transform::IDENTITY);
+        let Some(to_local) = invert(&own) else { continue };
+        let parent_frame = doc.objects[oi].parent.as_deref().map(|p| doc.world_transform(p));
+        let elevation =
+            if parent_frame.is_none_or(|t| t == vwx_model::Transform::IDENTITY) { layer_elevation(doc, oi) } else { 0.0 };
+        let vertices = mesh.vertices.iter().map(|p| to_local.apply([p[0], p[1], p[2] - elevation])).collect();
+        let faces = mesh.triangles.iter().map(|t| t.to_vec()).collect();
+        doc.objects[oi].geometry.push(Geometry::Mesh { vertices, faces });
+    }
+}
+
+/// Inverse of an affine transform (`None` when singular).
+fn invert(t: &vwx_model::Transform) -> Option<vwx_model::Transform> {
+    let m = &t.matrix;
+    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let mut r = [[0.0; 4]; 3];
+    for (i, row) in r.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().take(3).enumerate() {
+            // Cofactor of m[j][i] over the determinant.
+            let (a, b) = ((j + 1) % 3, (j + 2) % 3);
+            let (c, d) = ((i + 1) % 3, (i + 2) % 3);
+            *cell = (m[a][c] * m[b][d] - m[a][d] * m[b][c]) / det;
+        }
+        row[3] = -(row[0] * m[0][3] + row[1] * m[1][3] + row[2] * m[2][3]);
+    }
+    Some(vwx_model::Transform { matrix: r })
 }
 
 /// Wall bases are stored absolute; the model keeps z relative to the layer,
@@ -540,6 +598,15 @@ mod tests {
         assert_eq!(levels(&layer(0x21E, 3550.0)), (3550.0, 0.0, Some(100.0)));
         // VW2022: 0x20E holds X itself (1000), not an elevation.
         assert_eq!(levels(&layer(0x20E, 1000.0)), (0.0, 0.0, Some(100.0)));
+    }
+
+    #[test]
+    fn inverts_affine_transforms() {
+        let t = vwx_model::Transform { matrix: [[0.0, -2.0, 0.0, 5.0], [1.0, 0.0, 0.0, -3.0], [0.0, 0.0, 1.0, 7.0]] };
+        let inv = invert(&t).unwrap();
+        let p = [1.5, -2.0, 4.0];
+        let q = inv.apply(t.apply(p));
+        assert!((0..3).all(|k| (p[k] - q[k]).abs() < 1e-12), "{q:?}");
     }
 
     #[test]

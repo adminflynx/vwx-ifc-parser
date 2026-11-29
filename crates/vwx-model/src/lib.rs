@@ -286,6 +286,9 @@ pub enum Geometry {
     Path { vertices: Vec<PathVertex>, closed: bool, points: Vec<[f64; 3]> },
     Arc { center: [f64; 3], radius: f64, start_deg: f64, sweep_deg: f64 },
     Extrusion { profile: Vec<[f64; 2]>, #[serde(default)] holes: Vec<Vec<[f64; 2]>>, depth: f64 },
+    /// Polygon mesh (`faces` index `vertices`). Also the evaluated body of
+    /// solids, walls, plug-ins and NURBS surfaces, triangulated from their
+    /// Parasolid cache; it sits after any parametric representation.
     Mesh { vertices: Vec<[f64; 3]>, faces: Vec<Vec<u32>> },
     /// CSG solid (type 84): `operation` applied to the child objects listed in
     /// `operands`, in order (the first is the base of a difference). Operands

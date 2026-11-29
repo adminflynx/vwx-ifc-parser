@@ -323,3 +323,89 @@ fn objects_are_identified_by_their_uuid() {
     eprintln!("objects with a UUID id: {with_uuid}/{n}");
     assert!(with_uuid * 100 >= n * 95, "{with_uuid}/{n}");
 }
+
+/// Edges of a triangle mesh used by exactly one triangle in each direction.
+fn closed_fraction(m: &vwx_binary::xtmesh::Mesh) -> (usize, usize) {
+    use std::collections::HashMap;
+    let mut directed: HashMap<(u32, u32), i32> = HashMap::new();
+    for t in &m.triangles {
+        for k in 0..3 {
+            *directed.entry((t[k], t[(k + 1) % 3])).or_default() += 1;
+        }
+    }
+    let good = directed.iter().filter(|(&(a, b), &n)| n == 1 && directed.get(&(b, a)) == Some(&1)).count();
+    (good, directed.len())
+}
+
+#[test]
+fn parasolid_bodies_parse_and_mesh() {
+    let (mut blobs, mut parsed, mut meshed, mut closed) = (0, 0, 0, 0);
+    let mut errors = std::collections::BTreeMap::new();
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(c) = vwx_binary::Container::parse(&bytes) else { continue };
+        let Ok(recs) = vwx_binary::records(&c.body) else { continue };
+        for r in recs.iter().filter(|r| r.type_code == 114) {
+            let Some(xt) = vwx_binary::parasolid::find_in(r.data) else { continue };
+            blobs += 1;
+            let body = match vwx_binary::parasolid::parse(xt) {
+                Ok(b) => b,
+                Err(e) => {
+                    *errors.entry(format!("{e:?}").chars().take(30).collect::<String>()).or_insert(0) += 1;
+                    continue;
+                }
+            };
+            parsed += 1;
+            let m = vwx_binary::xtmesh::tessellate(&body, &vwx_binary::xtmesh::cache_polylines(r.data));
+            if m.triangles.is_empty() {
+                continue;
+            }
+            meshed += 1;
+            let (good, all) = closed_fraction(&m);
+            if good == all {
+                closed += 1;
+            }
+        }
+    }
+    eprintln!("XT: {parsed}/{blobs} parsed, {meshed} meshed, {closed} closed; errors {errors:?}");
+    assert!(blobs == 0 || parsed * 100 >= blobs * 99, "{parsed}/{blobs}");
+}
+
+#[test]
+fn csg_solids_get_their_evaluated_mesh() {
+    use vwx_model::Geometry;
+    let (mut csg, mut meshed, mut inside, mut differences) = (0, 0, 0, 0);
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(h) = Header::parse(&bytes) else { continue };
+        if h.app_version.0 < 21 {
+            continue;
+        }
+        let Ok(c) = vwx_binary::Container::parse(&bytes) else { continue };
+        let Ok(doc) = vwx_binary::document::build(&c, None) else { continue };
+        for o in doc.objects.iter().filter(|o| o.type_code == 84) {
+            csg += 1;
+            let Some(Geometry::Mesh { vertices, .. }) = o.geometry.iter().find(|g| matches!(g, Geometry::Mesh { .. })) else {
+                continue;
+            };
+            meshed += 1;
+            // A difference lies within its base operand (same frame).
+            let Some(Geometry::Boolean { operation: vwx_model::BooleanOp::Difference, operands }) = o.geometry.first() else {
+                continue;
+            };
+            let Some(base) = doc.object(&operands[0]) else { continue };
+            let Some(Geometry::Extrusion { profile, depth, .. }) = base.geometry.first() else { continue };
+            let t = base.transform.unwrap_or(vwx_model::Transform::IDENTITY);
+            let pts: Vec<[f64; 3]> =
+                profile.iter().flat_map(|p| [0.0, *depth].map(|z| t.apply([p[0], p[1], z]))).collect();
+            differences += 1;
+            let lo = |k: usize| pts.iter().map(|p| p[k]).fold(f64::MAX, f64::min);
+            let hi = |k: usize| pts.iter().map(|p| p[k]).fold(f64::MIN, f64::max);
+            let fits = vertices.iter().all(|v| (0..3).all(|k| v[k] >= lo(k) - 1.0 && v[k] <= hi(k) + 1.0));
+            inside += usize::from(fits);
+        }
+    }
+    eprintln!("CSG solids with a mesh: {meshed}/{csg}; differences within their base: {inside}/{differences}");
+    assert!(csg == 0 || meshed * 100 >= csg * 90, "{meshed}/{csg}");
+    assert!(differences == 0 || inside * 100 >= differences * 75, "{inside}/{differences}");
+}

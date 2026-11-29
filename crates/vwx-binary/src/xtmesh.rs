@@ -1,0 +1,769 @@
+//! Triangulation of a Parasolid body (see [`crate::parasolid`]) into a mesh in
+//! Vectorworks millimetres.
+//!
+//! Edges are sampled once and shared by both faces, so the mesh is closed
+//! where the body is. Lines and circles are sampled exactly; other curves
+//! (B-curves, intersection and surface curves) take the matching wireframe
+//! polyline of the solid cache. Each face is triangulated in the parameter
+//! plane of its surface: plane projection, or (angle, height) unrolled for
+//! cylinders, cones, spheres and tori; other surfaces are projected on the
+//! plane of their outer loop.
+
+use crate::parasolid::{types::*, Node, Xt, MM_PER_UNIT};
+use std::collections::HashMap;
+use std::f64::consts::{PI, TAU};
+
+type P3 = [f64; 3];
+type P2 = [f64; 2];
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn add(a: P3, b: P3) -> P3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn scale(a: P3, s: f64) -> P3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: P3, b: P3) -> P3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn norm(a: P3) -> f64 {
+    dot(a, a).sqrt()
+}
+fn unit(a: P3) -> P3 {
+    let n = norm(a);
+    if n > 0.0 {
+        scale(a, 1.0 / n)
+    } else {
+        a
+    }
+}
+fn dist(a: P3, b: P3) -> f64 {
+    norm(sub(a, b))
+}
+
+/// Largest angle step for sampling circles and arcs.
+const STEP: f64 = PI / 12.0;
+/// Endpoint tolerance when matching cache polylines, in mm.
+const TOL: f64 = 1e-3;
+
+/// Mesh output.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Mesh {
+    pub vertices: Vec<P3>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+struct Builder<'a> {
+    xt: &'a Xt,
+    polylines: &'a [Vec<P3>],
+    used: Vec<bool>,
+    mesh: Mesh,
+    vertex_ids: HashMap<u16, u32>,
+    /// Samples of each edge in the direction of its own fin, as mesh indices.
+    edge_samples: HashMap<u16, Vec<u32>>,
+}
+
+/// Triangulate every face of the transmit file. `polylines` are the cache
+/// wireframe polylines (mm) used for curves without an exact sampler.
+pub fn tessellate(xt: &Xt, polylines: &[Vec<P3>]) -> Mesh {
+    let mut b = Builder {
+        xt,
+        polylines,
+        used: vec![false; polylines.len()],
+        mesh: Mesh::default(),
+        vertex_ids: HashMap::new(),
+        edge_samples: HashMap::new(),
+    };
+    let mut faces: Vec<&Node> = xt.of_type(FACE).collect();
+    faces.sort_by_key(|f| f.index);
+    for f in faces {
+        b.face(f);
+    }
+    b.mesh
+}
+
+impl<'a> Builder<'a> {
+    fn point_of_vertex(&self, v: Option<u16>) -> Option<P3> {
+        let v = self.xt.node(v)?;
+        let p = self.xt.node(v.ptr("point"))?.vector("pvec")?;
+        Some(scale(p, MM_PER_UNIT))
+    }
+
+    fn push(&mut self, p: P3) -> u32 {
+        self.mesh.vertices.push(p);
+        (self.mesh.vertices.len() - 1) as u32
+    }
+
+    fn vertex_id(&mut self, v: Option<u16>) -> Option<u32> {
+        let v = v?;
+        if let Some(&id) = self.vertex_ids.get(&v) {
+            return Some(id);
+        }
+        let p = self.point_of_vertex(Some(v))?;
+        let id = self.push(p);
+        self.vertex_ids.insert(v, id);
+        Some(id)
+    }
+
+    /// Mesh indices along `fin`, from its start vertex to its end vertex
+    /// (both included; for a closed edge the first and last are equal).
+    fn fin_samples(&mut self, fin: &Node) -> Option<Vec<u32>> {
+        let edge_ix = fin.ptr("edge")?;
+        let edge = self.xt.node(Some(edge_ix))?;
+        let own = edge.ptr("fin") == Some(fin.index);
+        let samples = match self.edge_samples.get(&edge_ix) {
+            Some(s) => s.clone(),
+            None => {
+                // Sample in the direction of the edge's own fin.
+                let own_fin = if own { fin } else { self.xt.node(edge.ptr("fin")).unwrap_or(fin) };
+                let s = self.sample_fin(own_fin, edge)?;
+                self.edge_samples.insert(edge_ix, s.clone());
+                s
+            }
+        };
+        let flip = !own && self.xt.node(edge.ptr("fin")).is_some();
+        Some(if flip { samples.into_iter().rev().collect() } else { samples })
+    }
+
+    fn sample_fin(&mut self, fin: &Node, edge: &Node) -> Option<Vec<u32>> {
+        // The fin runs from the vertex of the fin before it to its own vertex.
+        let end_v = fin.ptr("vertex");
+        let start_v = self
+            .xt
+            .node(fin.ptr("backward"))
+            .and_then(|b| b.ptr("vertex"))
+            .or_else(|| self.xt.node(fin.ptr("other")).and_then(|o| o.ptr("vertex")));
+        let start = self.point_of_vertex(start_v);
+        let end = self.point_of_vertex(end_v);
+        let curve = self.xt.node(edge.ptr("curve")).or_else(|| self.xt.node(fin.ptr("curve")));
+        let forward = !fin.reversed();
+        let inner = curve.and_then(|c| self.sample_curve(c, start, end, forward)).unwrap_or_default();
+        let a = match self.vertex_id(start_v) {
+            Some(a) => a,
+            None => {
+                // Ring edge without vertices: a closed curve.
+                if inner.len() < 3 {
+                    return None;
+                }
+                let first = self.push(inner[0]);
+                let mut out = vec![first];
+                for &p in &inner[1..inner.len() - 1] {
+                    out.push(self.push(p));
+                }
+                out.push(first);
+                return Some(out);
+            }
+        };
+        let z = self.vertex_id(end_v).unwrap_or(a);
+        let mut out = vec![a];
+        if inner.len() > 2 {
+            for &p in &inner[1..inner.len() - 1] {
+                out.push(self.push(p));
+            }
+        }
+        out.push(z);
+        Some(out)
+    }
+
+    /// Points along `curve` from `start` to `end` (both included), going with
+    /// the curve when `forward`.
+    fn sample_curve(&mut self, c: &Node, start: Option<P3>, end: Option<P3>, forward: bool) -> Option<Vec<P3>> {
+        let forward = forward != c.reversed();
+        match c.node_type {
+            LINE => Some(vec![start?, end?]),
+            CIRCLE | ELLIPSE => {
+                let centre = scale(c.vector("centre")?, MM_PER_UNIT);
+                let normal = unit(c.vector("normal")?);
+                let x = unit(c.vector("x_axis")?);
+                let y = cross(normal, x);
+                let (ra, rb) = if c.node_type == CIRCLE {
+                    let r = c.real("radius")? * MM_PER_UNIT;
+                    (r, r)
+                } else {
+                    (c.real("major_radius")? * MM_PER_UNIT, c.real("minor_radius")? * MM_PER_UNIT)
+                };
+                let angle = |p: P3| {
+                    let v = sub(p, centre);
+                    (dot(v, y) / rb).atan2(dot(v, x) / ra)
+                };
+                let t0 = start.map(angle).unwrap_or(0.0);
+                let t1 = end.map(angle).unwrap_or(t0);
+                let mut sweep = if forward { (t1 - t0).rem_euclid(TAU) } else { -(t0 - t1).rem_euclid(TAU) };
+                if sweep.abs() < 1e-9 {
+                    sweep = if forward { TAU } else { -TAU };
+                }
+                let n = ((sweep.abs() / STEP).ceil() as usize).max(1);
+                let at = |t: f64| add(centre, add(scale(x, ra * t.cos()), scale(y, rb * t.sin())));
+                let mut pts: Vec<P3> = (0..=n).map(|i| at(t0 + sweep * i as f64 / n as f64)).collect();
+                if let Some(s) = start {
+                    pts[0] = s;
+                }
+                if let Some(e) = end.or(start) {
+                    pts[n] = e;
+                }
+                Some(pts)
+            }
+            TRIMMED_CURVE => {
+                let basis = self.xt.node(c.ptr("basis_curve"))?;
+                // The trim points stand in for missing vertices.
+                let s = start.or_else(|| c.vector("point_1").map(|p| scale(p, MM_PER_UNIT)));
+                let e = end.or_else(|| c.vector("point_2").map(|p| scale(p, MM_PER_UNIT)));
+                // The basis applies its own sense on top of this one's.
+                self.sample_curve(basis, s, e, forward)
+            }
+            _ => self.cached_polyline(start?, end?),
+        }
+    }
+
+    /// The cache polyline joining `start` and `end`, oriented from `start`.
+    fn cached_polyline(&mut self, start: P3, end: P3) -> Option<Vec<P3>> {
+        let mut best = None;
+        for (i, pl) in self.polylines.iter().enumerate() {
+            let (Some(&a), Some(&z)) = (pl.first(), pl.last()) else { continue };
+            let dir = if dist(a, start) < TOL && dist(z, end) < TOL {
+                true
+            } else if dist(a, end) < TOL && dist(z, start) < TOL {
+                false
+            } else {
+                continue;
+            };
+            best = Some((i, dir));
+            if !self.used[i] {
+                break;
+            }
+        }
+        let (i, dir) = best?;
+        self.used[i] = true;
+        let mut pts = self.polylines[i].clone();
+        if !dir {
+            pts.reverse();
+        }
+        Some(pts)
+    }
+
+    fn face(&mut self, face: &Node) {
+        // Loops as lists of mesh indices (closing point not repeated).
+        let mut loops: Vec<Vec<u32>> = Vec::new();
+        let mut lp = face.ptr("loop");
+        let mut guard = 0;
+        while let Some(l) = self.xt.node(lp) {
+            guard += 1;
+            if guard > 10_000 {
+                break;
+            }
+            let mut ring = Vec::new();
+            let first = l.ptr("fin");
+            let mut f = first;
+            let mut steps = 0;
+            while let Some(fin) = self.xt.node(f) {
+                if let Some(s) = self.fin_samples(fin) {
+                    ring.extend_from_slice(&s[..s.len() - 1]);
+                }
+                f = fin.ptr("forward");
+                steps += 1;
+                if f == first || steps > 100_000 {
+                    break;
+                }
+            }
+            if ring.len() >= 2 {
+                loops.push(ring);
+            }
+            lp = l.ptr("next");
+        }
+        if loops.is_empty() {
+            return;
+        }
+        let surface = self.xt.node(face.ptr("surface"));
+        // Face normal against the surface's own: loops run anticlockwise
+        // about the face normal.
+        let same_normal = face.reversed() == surface.is_some_and(|s| s.reversed());
+        let tris = surface
+            .and_then(|s| self.triangulate_on(s, &loops, same_normal))
+            .or_else(|| self.loft(&loops))
+            .unwrap_or_else(|| self.triangulate_projected(&loops));
+        self.mesh.triangles.extend(tris);
+    }
+
+    /// A tube-like face (swept or B-spline surface between two separate
+    /// rings): stitch the rings by arc length.
+    fn loft(&self, loops: &[Vec<u32>]) -> Option<Vec<[u32; 3]>> {
+        let [a, b] = loops else { return None };
+        let v = &self.mesh.vertices;
+        let centroid = |r: &[u32]| {
+            let s = r.iter().fold([0.0; 3], |acc, &i| add(acc, v[i as usize]));
+            scale(s, 1.0 / r.len() as f64)
+        };
+        let (ca, cb) = (centroid(a), centroid(b));
+        let size = |r: &[u32], c: P3| r.iter().map(|&i| dist(v[i as usize], c)).sum::<f64>() / r.len() as f64;
+        // Concentric rings (a flat annulus) are left to the projection.
+        if dist(ca, cb) < 0.5 * (size(a, ca) + size(b, cb)) / 2.0 || a.len() < 2 || b.len() < 2 {
+            return None;
+        }
+        let params = |r: &[u32]| {
+            let mut t = vec![0.0];
+            for k in 0..r.len() {
+                let d = dist(v[r[k] as usize], v[r[(k + 1) % r.len()] as usize]);
+                t.push(t[k] + d);
+            }
+            let total = t[r.len()].max(1e-12);
+            t.iter().map(|x| x / total).collect::<Vec<f64>>()
+        };
+        // Run b the same way as a (normally its reverse), starting next to
+        // a's start; keep the direction that pairs the rings most closely.
+        let ta = params(a);
+        let aligned = |reverse: bool| {
+            let mut b: Vec<u32> = if reverse { b.iter().rev().copied().collect() } else { b.clone() };
+            let near = |i: usize| dist(v[b[i] as usize], v[a[0] as usize]);
+            let start = (0..b.len()).min_by(|&i, &k| near(i).total_cmp(&near(k))).unwrap_or(0);
+            b.rotate_left(start);
+            let tb = params(&b);
+            let cost: f64 = (0..a.len())
+                .map(|i| {
+                    let j = tb.partition_point(|&t| t < ta[i]).min(b.len() - 1);
+                    dist(v[a[i] as usize], v[b[j] as usize])
+                })
+                .sum();
+            (cost, b)
+        };
+        let (forward, backward) = (aligned(false), aligned(true));
+        let b = if backward.0 <= forward.0 { backward.1 } else { forward.1 };
+        let tb = params(&b);
+        let (na, nb) = (a.len(), b.len());
+        let mut tris = Vec::with_capacity(na + nb);
+        let (mut i, mut j) = (0, 0);
+        while i < na || j < nb {
+            let advance_a = j == nb || (i < na && ta[i + 1] <= tb[j + 1]);
+            if advance_a {
+                tris.push([a[i], a[(i + 1) % na], b[j % nb]]);
+                i += 1;
+            } else {
+                tris.push([a[i % na], b[(j + 1) % nb], b[j]]);
+                j += 1;
+            }
+        }
+        Some(tris)
+    }
+
+    /// Projection on the plane of the largest loop (Newell normal).
+    fn triangulate_projected(&self, loops: &[Vec<u32>]) -> Vec<[u32; 3]> {
+        let v = &self.mesh.vertices;
+        let mut n = [0.0; 3];
+        for ring in loops {
+            for (i, &a) in ring.iter().enumerate() {
+                let p = v[a as usize];
+                let q = v[ring[(i + 1) % ring.len()] as usize];
+                n[0] += (p[1] - q[1]) * (p[2] + q[2]);
+                n[1] += (p[2] - q[2]) * (p[0] + q[0]);
+                n[2] += (p[0] - q[0]) * (p[1] + q[1]);
+            }
+        }
+        let n = unit(n);
+        if norm(n) == 0.0 {
+            return Vec::new();
+        }
+        let x = unit(if n[0].abs() < 0.9 { cross([1.0, 0.0, 0.0], n) } else { cross([0.0, 1.0, 0.0], n) });
+        let y = cross(n, x);
+        let uv = |i: u32| {
+            let p = v[i as usize];
+            [dot(p, x), dot(p, y)]
+        };
+        let rings: Vec<Vec<(P2, u32)>> = loops.iter().map(|r| r.iter().map(|&i| (uv(i), i)).collect()).collect();
+        triangulate_rings(rings, false)
+    }
+
+    fn triangulate_on(&mut self, s: &Node, loops: &[Vec<u32>], same_normal: bool) -> Option<Vec<[u32; 3]>> {
+        let v = self.mesh.vertices.clone();
+        match s.node_type {
+            PLANE => {
+                let o = scale(s.vector("pvec")?, MM_PER_UNIT);
+                let n = unit(s.vector("normal")?);
+                let x = unit(s.vector("x_axis")?);
+                let y = cross(n, x);
+                let rings = loops
+                    .iter()
+                    .map(|r| {
+                        r.iter()
+                            .map(|&i| {
+                                let d = sub(v[i as usize], o);
+                                ([dot(d, x), dot(d, y)], i)
+                            })
+                            .collect()
+                    })
+                    .collect();
+                Some(triangulate_rings(rings, false))
+            }
+            CYLINDER | CONE | SPHERE | TORUS => {
+                let centre = scale(s.vector(if s.node_type == CYLINDER || s.node_type == CONE { "pvec" } else { "centre" })?, MM_PER_UNIT);
+                let axis = unit(s.vector("axis")?);
+                let x = unit(s.vector("x_axis")?);
+                let y = cross(axis, x);
+                let (radius, minor) = match s.node_type {
+                    TORUS => (s.real("major_radius")?, s.real("minor_radius")?),
+                    _ => (s.real("radius")?, 0.0),
+                };
+                let (radius, minor) = (radius * MM_PER_UNIT, minor * MM_PER_UNIT);
+                let r_u = radius.max(1e-6);
+                let t = s.node_type;
+                let height = move |p: P3| -> f64 {
+                    let d = sub(p, centre);
+                    let h = dot(d, axis);
+                    match t {
+                        SPHERE => (h / radius).clamp(-1.0, 1.0).asin() * radius,
+                        TORUS => {
+                            let rho = (dot(d, x).powi(2) + dot(d, y).powi(2)).sqrt() - radius;
+                            h.atan2(rho) * minor
+                        }
+                        _ => h,
+                    }
+                };
+                let angle = |p: P3| {
+                    let d = sub(p, centre);
+                    dot(d, y).atan2(dot(d, x))
+                };
+                // Unroll each loop: continuous angle along the loop.
+                let mut open = Vec::new();
+                let mut rings = Vec::new();
+                for r in loops {
+                    let mut pts = Vec::with_capacity(r.len());
+                    let mut prev = angle(v[r[0] as usize]);
+                    let first = prev;
+                    for &i in r {
+                        let a = angle(v[i as usize]);
+                        let mut d = a - prev;
+                        d -= TAU * (d / TAU).round();
+                        prev += d;
+                        pts.push(([prev * r_u, height(v[i as usize])], i));
+                    }
+                    let mut close = first - prev;
+                    close -= TAU * (close / TAU).round();
+                    let winding = ((prev + close - first) / TAU).round() as i32;
+                    match winding {
+                        0 => open.push(pts),
+                        w => rings.push((w, pts)),
+                    }
+                }
+                let period = TAU * r_u;
+                match rings.len() {
+                    0 => {}
+                    2 => {
+                        let (mut a, mut b) = (rings.remove(0), rings.remove(0));
+                        if a.0 < 0 {
+                            std::mem::swap(&mut a, &mut b);
+                        }
+                        if a.0 != 1 || b.0 != -1 {
+                            return None;
+                        }
+                        open.push(join_rings(a.1, b.1, period));
+                    }
+                    1 => {
+                        // A cap closing at a pole (cone apex, sphere pole).
+                        let (w, ring) = rings.remove(0);
+                        let (pole, pole_h) = match t {
+                            CONE => {
+                                let sin = s.real("sin_half_angle")?;
+                                let cos = s.real("cos_half_angle")?;
+                                if sin.abs() < 1e-12 {
+                                    return None;
+                                }
+                                let h = -radius * cos / sin;
+                                (add(centre, scale(axis, h)), h)
+                            }
+                            SPHERE => {
+                                let up = (w > 0) == same_normal;
+                                let h = if up { radius } else { -radius };
+                                (add(centre, scale(axis, h)), height(add(centre, scale(axis, h))))
+                            }
+                            _ => return None,
+                        };
+                        let pole_id = self.push(pole);
+                        open.push(join_pole(ring, w, pole_id, pole_h, period));
+                    }
+                    _ => return None,
+                }
+                Some(triangulate_rings(open, true))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// One polygon from two rings around a periodic direction: `a` going +u over
+/// one period, `b` going -u. They are cut along a seam and joined.
+fn join_rings(a: Vec<(P2, u32)>, b: Vec<(P2, u32)>, period: f64) -> Vec<(P2, u32)> {
+    let mut out = a.clone();
+    let a0 = a[0];
+    out.push(([a0.0[0] + period, a0.0[1]], a0.1));
+    // Start b at the point nearest the seam, shifted to just past it.
+    let target = a0.0[0] + period;
+    let j = (0..b.len())
+        .min_by(|&i, &k| {
+            let di = (b[i].0[0] - target).rem_euclid(period).min((target - b[i].0[0]).rem_euclid(period));
+            let dk = (b[k].0[0] - target).rem_euclid(period).min((target - b[k].0[0]).rem_euclid(period));
+            di.total_cmp(&dk)
+        })
+        .unwrap_or(0);
+    let shift = period * ((target - b[j].0[0]) / period).round();
+    let mut ring: Vec<(P2, u32)> = (0..b.len()).map(|k| b[(j + k) % b.len()]).collect();
+    // Re-unroll from the start point so the ring is continuous.
+    let base = ring[0].0[0];
+    let mut prev = base;
+    for p in ring.iter_mut() {
+        let mut d = p.0[0] - prev;
+        // b points are already continuous except at the original wrap.
+        if d.abs() > period / 2.0 {
+            d -= period * (d / period).round();
+        }
+        prev += d;
+        p.0[0] = prev;
+    }
+    for p in &ring {
+        out.push(([p.0[0] + shift, p.0[1]], p.1));
+    }
+    let first = ring[0];
+    out.push(([first.0[0] + shift - period, first.0[1]], first.1));
+    out
+}
+
+/// One polygon from a ring around a periodic direction and a pole.
+fn join_pole(ring: Vec<(P2, u32)>, w: i32, pole: u32, pole_h: f64, period: f64) -> Vec<(P2, u32)> {
+    let mut out = ring.clone();
+    let r0 = ring[0];
+    let end = r0.0[0] + period * w as f64;
+    out.push(([end, r0.0[1]], r0.1));
+    out.push(([end, pole_h], pole));
+    out.push(([r0.0[0], pole_h], pole));
+    out
+}
+
+fn area(r: &[(P2, u32)]) -> f64 {
+    let mut a = 0.0;
+    for i in 0..r.len() {
+        let p = r[i].0;
+        let q = r[(i + 1) % r.len()].0;
+        a += p[0] * q[1] - q[0] * p[1];
+    }
+    a / 2.0
+}
+
+/// Triangulate an outer ring with holes (the largest ring is the outer one).
+/// Triangles follow the winding of the outer ring as given.
+fn triangulate_rings(mut rings: Vec<Vec<(P2, u32)>>, narrow: bool) -> Vec<[u32; 3]> {
+    rings.retain(|r| r.len() >= 3);
+    if rings.is_empty() {
+        return Vec::new();
+    }
+    let outer_ix = (0..rings.len()).max_by(|&a, &b| area(&rings[a]).abs().total_cmp(&area(&rings[b]).abs())).unwrap();
+    let mut outer = rings.swap_remove(outer_ix);
+    let ccw = area(&outer) > 0.0;
+    if !ccw {
+        outer.reverse();
+    }
+    for h in &mut rings {
+        if area(h) > 0.0 {
+            h.reverse();
+        }
+    }
+    // Bridge holes, rightmost first.
+    rings.sort_by(|a, b| max_x(b).total_cmp(&max_x(a)));
+    for h in rings {
+        outer = bridge(outer, &h);
+    }
+    let mut tris = ear_clip(outer, narrow);
+    if !ccw {
+        for t in &mut tris {
+            t.swap(1, 2);
+        }
+    }
+    tris
+}
+
+fn max_x(r: &[(P2, u32)]) -> f64 {
+    r.iter().map(|p| p.0[0]).fold(f64::MIN, f64::max)
+}
+
+fn segments_cross(a: P2, b: P2, c: P2, d: P2) -> bool {
+    let o = |p: P2, q: P2, r: P2| (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    let (d1, d2, d3, d4) = (o(c, d, a), o(c, d, b), o(a, b, c), o(a, b, d));
+    ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+}
+
+/// Splice `hole` into `outer` through the shortest visible bridge.
+fn bridge(outer: Vec<(P2, u32)>, hole: &[(P2, u32)]) -> Vec<(P2, u32)> {
+    let hi = (0..hole.len()).max_by(|&a, &b| hole[a].0[0].total_cmp(&hole[b].0[0])).unwrap();
+    let m = hole[hi].0;
+    let blocked = |p: P2| {
+        let edges = outer.iter().zip(outer.iter().cycle().skip(1)).chain(hole.iter().zip(hole.iter().cycle().skip(1)));
+        edges.take(outer.len() + hole.len()).any(|(a, b)| segments_cross(m, p, a.0, b.0))
+    };
+    let mut order: Vec<usize> = (0..outer.len()).collect();
+    let d2 = |p: P2| (p[0] - m[0]).powi(2) + (p[1] - m[1]).powi(2);
+    order.sort_by(|&a, &b| d2(outer[a].0).total_cmp(&d2(outer[b].0)));
+    let oi = order.iter().copied().find(|&i| !blocked(outer[i].0)).unwrap_or(order[0]);
+    let mut out = Vec::with_capacity(outer.len() + hole.len() + 2);
+    out.extend_from_slice(&outer[..=oi]);
+    for k in 0..=hole.len() {
+        out.push(hole[(hi + k) % hole.len()]);
+    }
+    out.push(outer[oi]);
+    out.extend_from_slice(&outer[oi + 1..]);
+    out
+}
+
+/// Ear clipping of a counter-clockwise polygon. On unrolled surfaces
+/// (`narrow`) the ear spanning the least u is cut first, so triangles stay
+/// within a few sampling steps of angle and follow the surface.
+fn ear_clip(mut poly: Vec<(P2, u32)>, narrow: bool) -> Vec<[u32; 3]> {
+    let mut tris = Vec::new();
+    let cross2 = |a: P2, b: P2, c: P2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let inside = |p: P2, a: P2, b: P2, c: P2| cross2(a, b, p) >= 0.0 && cross2(b, c, p) >= 0.0 && cross2(c, a, p) >= 0.0;
+    let mut order: Vec<(f64, usize)> = Vec::new();
+    while poly.len() > 3 {
+        let n = poly.len();
+        let corner = |i: usize| (poly[(i + n - 1) % n], poly[i], poly[(i + 1) % n]);
+        order.clear();
+        for i in 0..n {
+            let (a, b, c) = corner(i);
+            if cross2(a.0, b.0, c.0) <= 0.0 {
+                continue;
+            }
+            let score = if narrow {
+                a.0[0].max(b.0[0]).max(c.0[0]) - a.0[0].min(b.0[0]).min(c.0[0])
+            } else {
+                i as f64
+            };
+            order.push((score, i));
+        }
+        order.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let is_ear = |i: usize| {
+            let (a, b, c) = corner(i);
+            !poly.iter().any(|p| {
+                p.1 != a.1 && p.1 != b.1 && p.1 != c.1 && p.0 != a.0 && p.0 != b.0 && p.0 != c.0 && inside(p.0, a.0, b.0, c.0)
+            })
+        };
+        // No valid ear (bad input): cut the flattest corner anyway.
+        let i = order.iter().map(|&(_, i)| i).find(|&i| is_ear(i)).or(order.first().map(|o| o.1)).unwrap_or(0);
+        let (a, b, c) = corner(i);
+        if a.1 != b.1 && b.1 != c.1 && a.1 != c.1 {
+            tris.push([a.1, b.1, c.1]);
+        }
+        poly.remove(i);
+    }
+    if poly.len() == 3 && poly[0].1 != poly[1].1 && poly[1].1 != poly[2].1 && poly[0].1 != poly[2].1 {
+        tris.push([poly[0].1, poly[1].1, poly[2].1]);
+    }
+    tris
+}
+
+/// Sections of a solid cache record (type 114): a directory of 14
+/// `{u16 tag, u32 offset}` entries (0xFFFF = free) relative to itself, after
+/// a `{u16, u32 total}` header; the data starts 0x5A after the directory. Tag 0 = vertices, 13/14 = wireframe
+/// polylines, 19 = the Parasolid XT stream.
+pub fn cache_sections(record: &[u8]) -> Option<HashMap<u16, &[u8]>> {
+    let end = record.len().min(0x80);
+    let base = (0x30..end.saturating_sub(6)).find(|&k| record[k..k + 6] == [0, 0, 0x5a, 0, 0, 0])?;
+    let rd = |o: usize| -> Option<(u16, usize)> {
+        let b = record.get(o..o + 6)?;
+        Some((u16::from_le_bytes([b[0], b[1]]), u32::from_le_bytes([b[2], b[3], b[4], b[5]]) as usize))
+    };
+    let total = rd(base.checked_sub(6)?)?.1;
+    let mut entries: Vec<(u16, usize)> =
+        (0..14).filter_map(|i| rd(base + 6 * i)).filter(|e| e.0 != 0xffff && e.1 >= 0x5a).collect();
+    entries.sort_by_key(|e| e.1);
+    let mut out = HashMap::new();
+    for (k, &(tag, off)) in entries.iter().enumerate() {
+        let stop = entries.get(k + 1).map_or(total, |e| e.1);
+        if let Some(s) = record.get(base + off..base + stop) {
+            out.insert(tag, s);
+        }
+    }
+    Some(out)
+}
+
+/// Wireframe polylines of a solid cache record, in mm.
+pub fn cache_polylines(record: &[u8]) -> Vec<Vec<P3>> {
+    let Some(sec) = cache_sections(record) else { return Vec::new() };
+    let Some(vs) = sec.get(&0) else { return Vec::new() };
+    let verts: Vec<P3> = vs
+        .chunks_exact(24)
+        .map(|c| {
+            let f = |i: usize| f64::from_le_bytes(c[i..i + 8].try_into().unwrap());
+            [f(0), f(8), f(16)]
+        })
+        .collect();
+    let mut out = Vec::new();
+    for tag in [13u16, 14] {
+        let Some(pl) = sec.get(&tag) else { continue };
+        for e in pl.chunks_exact(6) {
+            let n = u16::from_le_bytes([e[0], e[1]]) as usize;
+            let s = u32::from_le_bytes([e[2], e[3], e[4], e[5]]) as usize;
+            if let Some(p) = verts.get(s..s + n) {
+                out.push(p.to_vec());
+            }
+        }
+    }
+    out
+}
+
+/// Mesh of a solid cache record (type 114), in the document frame (mm).
+pub fn solid_cache_mesh(record: &[u8]) -> Option<Mesh> {
+    let xt = crate::parasolid::parse(crate::parasolid::find_in(record)?).ok()?;
+    let mesh = tessellate(&xt, &cache_polylines(record));
+    (!mesh.triangles.is_empty()).then_some(mesh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ring(pts: &[P2], first: u32) -> Vec<(P2, u32)> {
+        pts.iter().enumerate().map(|(i, &p)| (p, first + i as u32)).collect()
+    }
+
+    #[test]
+    fn square_with_hole_covers_its_area() {
+        let outer = ring(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], 0);
+        let hole = ring(&[[4.0, 4.0], [4.0, 6.0], [6.0, 6.0], [6.0, 4.0]], 4);
+        let pts: Vec<P2> = outer.iter().chain(hole.iter()).map(|p| p.0).collect();
+        let tris = triangulate_rings(vec![outer, hole], false);
+        let area: f64 = tris
+            .iter()
+            .map(|t| {
+                let (a, b, c) = (pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]);
+                ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0
+            })
+            .sum();
+        assert!((area - 96.0).abs() < 1e-9, "{area}");
+        assert_eq!(tris.len(), 8);
+    }
+
+    #[test]
+    fn clockwise_outer_keeps_its_winding() {
+        let outer = ring(&[[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]], 0);
+        let tris = triangulate_rings(vec![outer], false);
+        assert_eq!(tris.len(), 2);
+        let pts = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+        for t in tris {
+            let (a, b, c): (P2, P2, P2) = (pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]);
+            assert!((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0.0);
+        }
+    }
+
+    #[test]
+    fn tube_between_two_rings() {
+        // Two circles of 4 points, unrolled with period 4.
+        let a = ring(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]], 0);
+        let b = ring(&[[0.0, 1.0], [-1.0, 1.0], [-2.0, 1.0], [-3.0, 1.0]], 4);
+        let poly = join_rings(a, b, 4.0);
+        let tris = triangulate_rings(vec![poly], true);
+        assert_eq!(tris.len(), 8);
+        // A strip: every triangle spans one step of the ring, joining both rings.
+        for t in &tris {
+            assert!(t.iter().any(|&i| i < 4) && t.iter().any(|&i| i >= 4), "{tris:?}");
+        }
+    }
+}

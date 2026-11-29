@@ -185,8 +185,12 @@ Los muros encadenados comparten puntos (el fin de uno es el inicio del siguiente
 lo que confirma los campos. Los muros de primer piso de floor-plan dan superior
 6550 e inferior 3550 bajo una capa a 3550. El modelo da el eje como `Line` y el
 cuerpo como `Extrusion` centrada en el eje, con altura = superior − inferior y una
-traslación z = inferior − elevación de la capa. Falta: tipo de alineación (eje,
-cara izquierda o derecha), componentes, aberturas y muros curvos (tipo 89).
+traslación z = inferior − elevación de la capa. **Alineación:** los puntos
+guardados son siempre el eje central; en todos los muros con caja válida la caja
+encaja con un muro centrado en esa línea, nunca solo a un lado; no se encontró
+un campo de alineación que cambie la geometría guardada. El cuerpo real, con
+uniones y recortes, está en el sólido CSG hijo (sección 1.15). Falta: componentes,
+aberturas y muros curvos (tipo 89).
 En el archivo WallTest los muros no encajan con su caja; falta ver si hay una
 matriz del contenedor (ver 1.9).
 
@@ -276,13 +280,14 @@ Coordenadas 3D en marco normal (x, y, z), sin el cambio de ejes de lo 2D.
   exportar los operandos aparte. Corpus: 209 binarios, 202 con dos o más operandos.
 - **Sin historial (26):** muros, losas y plug-ins llevan un CSG así como cuerpo 3D
   calculado. No tiene operandos; el cuerpo vive en un hijo de tipo 114.
-- **Tipo 114:** directorio de 15 entradas `{u16 etiqueta, u32 desplazamiento}`
+- **Tipo 114:** directorio de 14 entradas `{u16 etiqueta, u32 desplazamiento}`
   (0xFFFF = libre), precedido por `{u16, u32 tamaño total}`, en 0x60 (0x4E en
-  VW2019+). Los desplazamientos son relativos al directorio. Secciones: 0 =
+  VW2019+); los datos empiezan 0x5A después del directorio (tras 6 bytes en cero).
+  Los desplazamientos son relativos al directorio. Secciones: 0 =
   vértices `f64` x, y, z (24 bytes); 13 y 14 = polilíneas de alambre `{u16 n,
   u32 primer vértice}`; 19 = Parasolid XT binario (`PS\0\0\03: TRANSMIT FILE
-  created by modeller`). La caché es solo alambre (aristas), no caras, así que el
-  sólido real exige leer el XT de Parasolid (pendiente).
+  created by modeller`). La caché es solo alambre (aristas), no caras; el sólido
+  real se lee del XT de Parasolid (sección 1.15).
 - **Perfiles fuera de caja:** en archivos convertidos (Payne, creado en VW2010) el
   perfil de una extrusión está en el marco local pero su caja no, así que el perfil
   se lee sin la comprobación de caja. Extrusiones con perfil: 2296/2321.
@@ -309,6 +314,51 @@ len−36, ángulo de segmento (solo visualización) en len−28, paso (hélice) 
 cerrado, o varias líneas y arcos); se revolucionan sobre el eje y local por el
 origen: con ese eje 39 de 59 barridos caen en su caja guardada (con el eje x,
 ninguno). El modelo da `Geometry::Revolution`. Corpus: 59/59.
+
+### 1.15 Parasolid XT (sección 19 del tipo 114)
+
+Formato neutro binario de Parasolid, big-endian. Leído en
+`crates/vwx-binary/src/parasolid.rs` y triangulado en `xtmesh.rs`.
+Corpus: 4322/4332 cuerpos leídos; 2182 de 2259 sólidos salen como malla cerrada.
+
+- **Cabecera:** `PS`, dos cadenas `u32` largo + texto (modelador y clave de esquema,
+  p. ej. `SCH_3700192_36001_13006`: el último número es el esquema base, 13006 en
+  todo el corpus), 6 bytes, luego nodos hasta el tipo 1 (o 0).
+- **Nodo:** `u16` tipo; en el primer nodo de cada tipo, su esquema: `0xFF` = esquema
+  base sin cambios; si no, un byte de cuenta y ediciones (`C` copia el campo base
+  siguiente, `D` lo borra, `I`/`A` añaden uno, `Z` termina; los campos base
+  restantes se copian). Un campo añadido: nombre (`u8` largo), `u16` clase, `u16`
+  cantidad y, si la clase es 0, un byte y el carácter de tipo. Un tipo nuevo (sin
+  base) trae nombre, descripción, definiciones y un byte final que marca el último
+  campo como variable. Luego `u32` cuenta si hay campo variable, `u16` índice y los
+  campos. Tipos: puntero `u16` (1 = nulo), `d` i32, `f` f64, `v` 3×f64, `c`/`l`/`u`
+  1 byte, `n` i16. Real nulo = −31415800000000.
+- **Esquemas base** usados (tabla en `parasolid.rs`): cuerpo 12, cáscara 13, cara 14,
+  lazo 15, arista 16, aleta 17, vértice 18, región 19, punto 29; recta 30, círculo
+  31, elipse 32, curva recortada 133, B-curva 134/136, curva sobre superficie 137,
+  intersección 38; plano 50, cilindro 51, cono 52, esfera 53, toro 54, barrido 67,
+  B-superficie 124/126; atributos 79–84, 98; listas 70, 74. `ATTRIB_DEF` (80) base:
+  `legal_owners` de 15 lógicos (los archivos nuevos lo cambian a 18); `BODY` base
+  lleva un campo `i16` que los nuevos borran. Sin decodificar: 60, 163, 184.
+- **Topología:** la aleta va del vértice de la aleta anterior (`backward`) a su
+  propio `vertex` (26443 casos, ninguno al revés); recorre la curva en su sentido si
+  el `sense` de la aleta y el de la curva coinciden. Las caras tienen la cara a la
+  izquierda de sus lazos. `body_type` 1 = sólido, 3 = lámina.
+- **Unidades y marco:** 1 unidad XT = 10 m (mm = XT × 10000; muros de 3050 × 150 mm).
+  El cuerpo está en el marco del padre del objeto (incluye la matriz propia del CSG
+  pero no las de sus ancestros), con z absoluta (incluye la elevación de la capa)
+  cuando ningún ancestro tiene matriz. Comprobado con diferencias CSG: el resultado
+  cae dentro de su operando base en 44/53 (los demás tienen el perfil de la base mal
+  leído).
+- **Mallas:** cada arista se muestrea una vez (rectas y círculos exactos; las
+  demás curvas toman la polilínea de la caché con los mismos extremos) y cada cara
+  se triangula en el plano de parámetros de su superficie: proyección en planos,
+  (ángulo, altura) desenrollado en cilindros, conos, esferas y toros (dos anillos
+  se unen por una costura; un anillo cierra en el polo), cosido por longitud de
+  arco en caras tubulares de otras superficies, y proyección en el resto. El modelo
+  agrega `Geometry::Mesh` al objeto dueño: 972/1000 sólidos CSG, además de
+  extrusiones, plug-ins y superficies NURBS (113, como lámina). Los grupos dentro de
+  muros guardan piezas y caras del muro y se omiten.
 
 ## 2. Modelo de datos conocido (por el SDK, no por el binario)
 
@@ -355,15 +405,22 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
    y el significado de `prmN_type`).
 9. Geometría de objetos paramétricos (muros, losas, plug-ins): ¿se guarda la geometría
    resultante o solo los parámetros? En parte: muros y losas tienen sus parámetros
-   decodificados; el cuerpo calculado está como Parasolid XT en el tipo 114 (sección 1.12).
-10. Lectura del Parasolid XT binario (caras y superficies) para sólidos sin historial.
+   decodificados; el cuerpo calculado está como Parasolid XT en el tipo 114 (secciones
+   1.12 y 1.15), ya convertido a malla.
+10. ~~Lectura del Parasolid XT binario~~ (resuelto, sección 1.15). Falta: evaluar
+    B-superficies (hoy se proyectan o se cosen) y los nodos 60, 163 y 184.
 11. Parámetros de las operaciones de un operando (16, 17, 19).
-12. Curvas y superficies NURBS (111, 113): ~950 de cada una, casi todas en Payne y SkatePark2.
+12. Curvas y superficies NURBS (111, 113): ~950 de cada una, casi todas en Payne y
+    SkatePark2. Las superficies ya salen como malla desde su caché 114; falta leer los
+    puntos de control del propio registro y las curvas 111.
+13. Elevación de capa antes de VW2026 y capas de hoja frente a diseño: no aparecen en
+    el bloque de la capa (sección 1.8b); quizá en otro registro.
 
 ## 4. Bitácora
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-29 | 67 públicos de GitHub | Parasolid XT leído (4322/4332) y triangulado: mallas cerradas en 2182/2259 sólidos, 972/1000 CSG con malla. Unidades XT × 10000 = mm. Muros: los puntos son el eje central. |
 | 2026-11-28 | 67 públicos de GitHub | UUID persistente de cada objeto en 0x38; ahora es el id del modelo. |
 | 2026-11-28 | 67 públicos de GitHub | Capas: bloque de largo variable según la versión que guardó; escala en todas, elevación solo en VW2026 (corrige elevación 1000 falsa en VW2022/2024). |
 | 2026-11-28 | 67 públicos de GitHub | Barridos: parámetros desde el final del registro y eje y local (59/59). |

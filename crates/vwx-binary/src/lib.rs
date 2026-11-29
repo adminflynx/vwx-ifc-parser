@@ -13,9 +13,11 @@ pub mod geometry;
 pub mod header;
 pub mod hexdump;
 pub mod names;
+pub mod parasolid;
 pub mod record;
 pub mod recordfmt;
 pub mod scan;
+pub mod xtmesh;
 
 /// Little-endian UTF-16 code units of `bytes` (a trailing odd byte is ignored).
 pub fn utf16le_units(bytes: &[u8]) -> Vec<u16> {
