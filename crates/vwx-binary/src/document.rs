@@ -337,14 +337,16 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                     transform: crate::geometry::transform(r, h.format_revision),
                     geometry: crate::geometry::decode_all(r, h.format_revision),
                     opening: None,
+                    components: Vec::new(),
                 });
             }
             _ => {}
         }
     }
-    // place_walls first: build_extrusions removes objects, which shifts the
+    // place_walls and attach_components first: build_extrusions removes objects, which shifts the
     // indices in object_of.
     place_walls(&mut doc, &recs, &object_of, h.format_revision);
+    attach_components(&mut doc, &recs, &parent, &object_of, &names, h.format_revision);
     build_extrusions(&mut doc, &recs, &object_of, h.format_revision);
     build_booleans(&mut doc, &recs, &id_of, h.format_revision);
     attach_bodies(&mut doc, bodies);
@@ -389,6 +391,94 @@ fn find_openings(doc: &mut Document) {
             _ => None,
         };
         o.opening = Some(vwx_model::Opening { host: host.clone(), offset, width, height, sill });
+    }
+}
+
+/// Component list (type 69), child of a wall, a wall style (127), a slab or
+/// a plug-in: u16 count, then fixed-size components that each start with a
+/// 64-unit UTF-16 name and hold u16 function, u32 class and u32 material
+/// (name-table indices) and f64 outer and inner offsets from the axis. The
+/// header, component size and field position change with the version
+/// (VW2026: count at 0x50, 0x128 per component, offsets at +0x9A; VW2022:
+/// count at 0x48, 0x118, +0x8A), so they are found by requiring the layers
+/// to tile the wall: each inner offset is the next outer one.
+pub fn wall_components(r: &RawRecord<'_>, names: &NameTable) -> Option<Vec<vwx_model::WallComponent>> {
+    let d = r.data;
+    let f = |o: usize| d.get(o..o + 8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).filter(|v| v.is_finite() && v.abs() < 1e6);
+    let u32_at = |o: usize| d.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    for count_at in [0x50, 0x48] {
+        let n = u16::from_le_bytes(d.get(count_at..count_at + 2)?.try_into().ok()?) as usize;
+        let first = count_at + 2;
+        if n == 0 || n > 64 {
+            continue;
+        }
+        for tail in [2, 0] {
+            let body = d.len().checked_sub(first + tail)?;
+            if !body.is_multiple_of(n) || body / n < 0xA0 {
+                continue;
+            }
+            let size = body / n;
+            let base = |i: usize| first + i * size;
+            let fits = |k: usize| {
+                (0..n).all(|i| matches!((f(base(i) + k), f(base(i) + k + 8)), (Some(a), Some(b)) if a - b >= 0.1))
+                    && (1..n).all(|i| f(base(i - 1) + k + 8) == f(base(i) + k))
+            };
+            // Offsets seen: +0x9A (VW2026), +0x8A and +0x8E (VW2022); other
+            // positions only when none of those fits.
+            let Some(k) = [0x9A, 0x8A, 0x8E].into_iter().chain(0x80..0xA8).find(|&k| fits(k)) else { continue };
+            let name_of = |o: usize| u32_at(o).filter(|&v| v > 0).and_then(|v| names.get(v)).map(str::to_string);
+            return Some(
+                (0..n)
+                    .map(|i| {
+                        let b = base(i);
+                        let units: Vec<u16> = crate::utf16le_units(&d[b..b + 0x80]).into_iter().take_while(|&u| u != 0).collect();
+                        vwx_model::WallComponent {
+                            name: String::from_utf16_lossy(&units),
+                            class: name_of(b + k - 8),
+                            material: name_of(b + k - 4),
+                            outer: f(b + k).unwrap(),
+                            inner: f(b + k + 8).unwrap(),
+                        }
+                    })
+                    .collect(),
+            );
+        }
+    }
+    None
+}
+
+/// Gives walls their components: their own component list, else the one of
+/// the wall style named by the u32 at 0xF7 (VW2019+ layout).
+fn attach_components(doc: &mut Document, recs: &[RawRecord<'_>], parent: &[Option<usize>], object_of: &[Option<usize>], names: &NameTable, rev: u32) {
+    use crate::geometry::{ROUND_WALL, WALL};
+    const COMPONENTS: u8 = 69;
+    const WALL_STYLE: u8 = 127;
+    let mut own: BTreeMap<usize, Vec<vwx_model::WallComponent>> = BTreeMap::new();
+    let mut styles: BTreeMap<u32, Vec<vwx_model::WallComponent>> = BTreeMap::new();
+    for (i, r) in recs.iter().enumerate().filter(|(_, r)| r.type_code == COMPONENTS) {
+        let Some(p) = parent[i] else { continue };
+        let Some(list) = wall_components(r, names) else { continue };
+        match recs[p].type_code {
+            WALL | ROUND_WALL => {
+                own.insert(p, list);
+            }
+            WALL_STYLE => {
+                styles.insert(name_index(&recs[p]), list);
+            }
+            _ => {}
+        }
+    }
+    for (i, r) in recs.iter().enumerate().filter(|(_, r)| r.type_code == WALL || r.type_code == ROUND_WALL) {
+        let Some(oi) = object_of[i] else { continue };
+        let style = (rev >= crate::geometry::REVISION_2019)
+            .then(|| r.data.get(0xF7..0xFB).map(|b| u32::from_le_bytes(b.try_into().unwrap())))
+            .flatten()
+            .and_then(|k| styles.get(&k));
+        if let Some(list) = own.remove(&i).or_else(|| style.cloned()) {
+            if let Some(o) = doc.objects.get_mut(oi) {
+                o.components = list;
+            }
+        }
     }
 }
 
@@ -682,6 +772,26 @@ mod tests {
         let mut sheet = layer(0x20E, 1000.0);
         sheet[0x20E + 0x2E] = 2;
         assert_eq!(levels(&sheet).3, LayerKind::Sheet);
+    }
+
+    #[test]
+    fn wall_components_are_found_by_tiling() {
+        // VW2026 layout: count at 0x50, 0x128 bytes each, offsets at +0x9A.
+        let mut d = vec![0u8; 0x52 + 2 * 0x128 + 2];
+        d[0x19] = 69;
+        d[0x50] = 2;
+        for (i, (name, outer, inner)) in [("Brick", 125.0, 15.0), ("Frame", 15.0, -125.0)].into_iter().enumerate() {
+            let b = 0x52 + i * 0x128;
+            for (j, u) in name.encode_utf16().enumerate() {
+                d[b + 2 * j..b + 2 * j + 2].copy_from_slice(&u.to_le_bytes());
+            }
+            d[b + 0x9A..b + 0xA2].copy_from_slice(&f64::to_le_bytes(outer));
+            d[b + 0xA2..b + 0xAA].copy_from_slice(&f64::to_le_bytes(inner));
+        }
+        let r = RawRecord { offset: 0, len: d.len(), type_code: 69, index: 0, flags: 0, data: &d };
+        let c = wall_components(&r, &NameTable::default()).unwrap();
+        assert_eq!(c.len(), 2);
+        assert_eq!((c[0].name.as_str(), c[0].outer, c[0].inner, c[1].inner), ("Brick", 125.0, 15.0, -125.0));
     }
 
     #[test]

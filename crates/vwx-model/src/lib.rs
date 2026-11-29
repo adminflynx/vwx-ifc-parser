@@ -231,6 +231,25 @@ pub struct Object {
     /// (`IfcOpeningElement` + `IfcRelFillsElement`).
     #[serde(default)]
     pub opening: Option<Opening>,
+    /// Layers of a wall, from the first (left of the axis, usually the
+    /// exterior) to the last (`IfcMaterialLayerSet`).
+    #[serde(default)]
+    pub components: Vec<WallComponent>,
+}
+
+/// One layer of a wall. Offsets are signed distances from the wall axis in
+/// mm, positive to the left of the drawing direction; the layer runs from
+/// `outer` to `inner` (`outer - inner` is its thickness).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WallComponent {
+    pub name: String,
+    #[serde(default)]
+    pub class: Option<String>,
+    /// Material resource name, when the component has one.
+    #[serde(default)]
+    pub material: Option<String>,
+    pub outer: f64,
+    pub inner: f64,
 }
 
 /// An object inserted in a wall. Lengths in mm.

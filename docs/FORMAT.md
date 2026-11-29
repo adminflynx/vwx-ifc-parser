@@ -25,6 +25,7 @@ a 31 (2026). La lista de archivos usados está en `samples/private/public/MANIFE
 
 | Offset | Tipo | Contenido |
 |---|---|---|
+| 2026-11-29 | WallTest, Theater, bedlam | Componentes de muro (tipo 69, propio o del estilo 127): nombre, clase, material y bordes; 265/265 muros cubiertos por sus capas. |
 | 2026-11-29 | bedlam, WallTest, Theater | Ranuras de campos de registro (material, textura, símbolo, clase, relleno: `i32`; color `u16`; grosor `u8`): las puertas y ventanas VW2025+ ya tienen parámetros (8528/8528 plug-ins). Aberturas en muros: posición por el eje y vano bruto por área y perímetro, 81/81 coinciden con la malla del muro. |
 | 2026-11-29 | Theater (mikebru) | Nodos XT 163 y 184 = formas de hélice de superficie y curva (rosca de 20 vueltas, paso 1,27 mm): 4332/4332 cuerpos leídos. |
 | 0x00 | u32 | Revisión de formato = longitud del bloque de prefijo (0x858 VW13, 0x8a8 VW21, 0x9c0 VW23, 0x9d4 VW24, 0x9e0 VW26+) |
@@ -197,8 +198,29 @@ traslación z = inferior − elevación de la capa. **Alineación:** los puntos
 guardados son siempre el eje central; en todos los muros con caja válida la caja
 encaja con un muro centrado en esa línea, nunca solo a un lado; no se encontró
 un campo de alineación que cambie la geometría guardada. El cuerpo real, con
-uniones y recortes, está en el sólido CSG hijo (sección 1.15). Falta: componentes
-(capas del muro).
+uniones y recortes, está en el sólido CSG hijo (sección 1.15).
+
+**Componentes (tipo 69).** La lista de capas es un registro tipo 69 hijo del muro
+(VW2026), o del estilo de muro (tipo 127) cuyo índice de nombre está en el `u32` en
+0xF7 del muro (VW2019+). También cuelga de losas (71), plug-ins (86) y estilos 102 y
+107. Tiene un `u16` con el número de capas y luego capas de tamaño fijo. Cada capa
+empieza con su nombre (UTF-16, 64 unidades; tras el NUL queda basura de memoria) y
+lleva `u16` función, `u32` clase, `u32` material (índices de la tabla de nombres) y
+dos `f64`: el borde exterior y el interior, medidos desde el eje y positivos a la
+izquierda del sentido de dibujo.
+
+| Versión | Número de capas | Tamaño de capa | Bordes |
+|---|---|---|---|
+| VW2026 | 0x50 | 0x128 (y 2 bytes al final) | +0x9A, +0xA2 |
+| VW2022 | 0x48 o 0x50 | 0x118 o 0x11C | +0x8A o +0x8E |
+
+Como la posición cambia, se busca la que hace que las capas cubran el muro, es
+decir que el borde interior de cada una sea el exterior de la siguiente. Así se
+leen también las de VW2018 (Theater, 5 capas de 295,3 mm). La clase y el material
+van 8 y 4 bytes antes del borde exterior. Resultado: en 265 de 265 muros las capas
+suman el espesor (26 muros con varias capas). El lado se confirmó con las mallas
+Parasolid de cada capa: el ladrillo de 110 mm de WallTest queda entre +15 y +125.
+Los muros sin estilo traen una sola capa sin nombre.
 
 **Aberturas.** Las puertas, ventanas y símbolos insertados en un muro son hijos
 del muro, con su origen sobre el eje y su eje x a lo largo del muro (en los 81

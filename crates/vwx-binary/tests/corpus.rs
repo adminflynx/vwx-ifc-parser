@@ -455,3 +455,31 @@ fn wall_openings_match_the_wall_body() {
     eprintln!("wall openings matching the body: {ok}/{n}");
     assert!(n == 0 || ok * 10 >= n * 9, "{ok}/{n}");
 }
+
+/// Wall components tile the wall: from `outer` of the first to `inner` of
+/// the last is the wall's thickness, and each layer starts where the
+/// previous one ends.
+#[test]
+fn wall_components_tile_the_wall() {
+    use vwx_model::Geometry;
+    let (mut n, mut ok, mut layered) = (0, 0, 0);
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(c) = vwx_binary::Container::parse(&bytes) else { continue };
+        let Ok(doc) = vwx_binary::document::build(&c, None) else { continue };
+        for o in doc.objects.iter().filter(|o| o.type_code == 68) {
+            let Some(Geometry::Extrusion { profile, .. }) = o.geometry.get(1) else { continue };
+            let thickness = (profile[0][0] - profile[3][0]).hypot(profile[0][1] - profile[3][1]);
+            if thickness <= 0.0 {
+                continue;
+            }
+            n += 1;
+            let (Some(first), Some(last)) = (o.components.first(), o.components.last()) else { continue };
+            let tiles = o.components.windows(2).all(|w| w[0].inner == w[1].outer);
+            ok += usize::from(tiles && (first.outer - last.inner - thickness).abs() < 0.01);
+            layered += usize::from(o.components.len() > 1);
+        }
+    }
+    eprintln!("walls whose components tile them: {ok}/{n} ({layered} with several layers)");
+    assert!(n == 0 || ok * 100 >= n * 95, "{ok}/{n}");
+}
