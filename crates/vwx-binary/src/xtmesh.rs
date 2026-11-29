@@ -56,6 +56,8 @@ const TOL: f64 = 1e-3;
 pub struct Mesh {
     pub vertices: Vec<P3>,
     pub triangles: Vec<[u32; 3]>,
+    /// Triangles of each Parasolid face: (face node index, range in `triangles`).
+    pub faces: Vec<(u16, std::ops::Range<usize>)>,
 }
 
 struct Builder<'a> {
@@ -286,7 +288,9 @@ impl<'a> Builder<'a> {
             .and_then(|s| self.triangulate_on(s, &loops, same_normal))
             .or_else(|| self.loft(&loops))
             .unwrap_or_else(|| self.triangulate_projected(&loops));
+        let start = self.mesh.triangles.len();
         self.mesh.triangles.extend(tris);
+        self.mesh.faces.push((face.index, start..self.mesh.triangles.len()));
     }
 
     /// A tube-like face (swept or B-spline surface between two separate
@@ -425,41 +429,61 @@ impl<'a> Builder<'a> {
                     let d = sub(p, centre);
                     dot(d, y).atan2(dot(d, x))
                 };
-                // Unroll each loop: continuous angle along the loop.
-                let mut open = Vec::new();
-                let mut rings = Vec::new();
-                for r in loops {
-                    let mut pts = Vec::with_capacity(r.len());
-                    let mut prev = angle(v[r[0] as usize]);
-                    let first = prev;
-                    for &i in r {
-                        let a = angle(v[i as usize]);
-                        let mut d = a - prev;
-                        d -= TAU * (d / TAU).round();
-                        prev += d;
-                        pts.push(([prev * r_u, height(v[i as usize])], i));
+                let mut params: Vec<Vec<(f64, f64, u32)>> = loops
+                    .iter()
+                    .map(|r| r.iter().map(|&i| (angle(v[i as usize]), height(v[i as usize]), i)).collect())
+                    .collect();
+                // A torus is periodic both ways: the tube angle is made
+                // continuous too, and becomes the unrolled direction when the
+                // loops wind around the tube instead of around the axis.
+                let mut swapped = false;
+                let mut r_u = r_u;
+                if t == TORUS && minor > 0.0 {
+                    let reference = params.first().and_then(|r| r.first()).map_or(0.0, |p| p.1 / minor);
+                    let mut tube_winds = false;
+                    let mut axis_winds = false;
+                    for r in &mut params {
+                        let Some(&(a0, _, _)) = r.first() else { continue };
+                        let mut prev_phi = reference;
+                        let mut prev_th = a0;
+                        let mut first = true;
+                        for p in r.iter_mut() {
+                            let mut d = p.1 / minor - prev_phi;
+                            d -= TAU * (d / TAU).round();
+                            prev_phi = if first { reference + d } else { prev_phi + d };
+                            let mut e = p.0 - prev_th;
+                            e -= TAU * (e / TAU).round();
+                            prev_th += e;
+                            first = false;
+                            *p = (prev_th, prev_phi, p.2);
+                        }
+                        // The angles run on along the loop, so a loop that
+                        // winds ends about a turn from where it started.
+                        let (a, z) = (r[0], r[r.len() - 1]);
+                        tube_winds |= (z.1 - a.1).abs() > PI;
+                        axis_winds |= (z.0 - a.0).abs() > PI;
                     }
-                    let mut close = first - prev;
-                    close -= TAU * (close / TAU).round();
-                    let winding = ((prev + close - first) / TAU).round() as i32;
-                    match winding {
-                        0 => open.push(pts),
-                        w => rings.push((w, pts)),
+                    if tube_winds && !axis_winds {
+                        swapped = true;
+                        for r in &mut params {
+                            for p in r.iter_mut() {
+                                *p = (p.1, p.0 * radius, p.2);
+                            }
+                        }
+                        r_u = minor;
+                    } else {
+                        for r in &mut params {
+                            for p in r.iter_mut() {
+                                p.1 *= minor;
+                            }
+                        }
                     }
                 }
+                let (mut open, mut rings) = unroll(&params, r_u);
                 let period = TAU * r_u;
                 match rings.len() {
                     0 => {}
-                    2 => {
-                        let (mut a, mut b) = (rings.remove(0), rings.remove(0));
-                        if a.0 < 0 {
-                            std::mem::swap(&mut a, &mut b);
-                        }
-                        if a.0 != 1 || b.0 != -1 {
-                            return None;
-                        }
-                        open.push(join_rings(a.1, b.1, period));
-                    }
+                    2 => open.push(join_two(rings, period)?),
                     1 => {
                         // A cap closing at a pole (cone apex, sphere pole).
                         let (w, ring) = rings.remove(0);
@@ -485,11 +509,243 @@ impl<'a> Builder<'a> {
                     }
                     _ => return None,
                 }
-                Some(triangulate_rings(open, true))
+                let tris = triangulate_rings_uv(open, true);
+                // Point at unrolled (angle * r_u, height).
+                let ring = move |th: f64| add(scale(x, th.cos()), scale(y, th.sin()));
+                let eval = move |q: P2| -> P3 {
+                    let th = q[0] / r_u;
+                    match t {
+                        CYLINDER => add(add(centre, scale(ring(th), radius)), scale(axis, q[1])),
+                        SPHERE => {
+                            let lat = q[1] / radius;
+                            add(centre, add(scale(ring(th), radius * lat.cos()), scale(axis, radius * lat.sin())))
+                        }
+                        _ => {
+                            let (th, phi) = if swapped { (q[1] / radius, q[0] / minor) } else { (th, q[1] / minor) };
+                            add(centre, add(scale(ring(th), radius + minor * phi.cos()), scale(axis, minor * phi.sin())))
+                        }
+                    }
+                };
+                if t == CONE {
+                    return Some(tris.into_iter().map(|tr| tr.map(|p| p.1)).collect());
+                }
+                Some(self.refine(tris, &eval))
             }
+            B_SURFACE => self.triangulate_bspline(s, loops),
             _ => None,
         }
     }
+
+    /// B-spline face: invert every loop point onto the surface and
+    /// triangulate in its parameter plane (unrolled when closed).
+    fn triangulate_bspline(&mut self, s: &Node, loops: &[Vec<u32>]) -> Option<Vec<[u32; 3]>> {
+        let v = &self.mesh.vertices.clone();
+        let surface = [true, false]
+            .into_iter()
+            .filter_map(|h| crate::nurbs::Surface::from_node(self.xt, s, h))
+            .map(|surf| {
+                let worst = loops.iter().flatten().step_by(7).map(|&i| surf.invert(v[i as usize]).1).fold(0.0, f64::max);
+                (worst, surf)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))?
+            .1;
+        let uv: Vec<Vec<([f64; 2], f64, u32)>> = loops
+            .iter()
+            .map(|r| {
+                let mut prev = None;
+                r.iter()
+                    .map(|&i| {
+                        let (uv, e) = surface.invert_near(v[i as usize], prev);
+                        prev = Some(uv);
+                        (uv, e, i)
+                    })
+                    .collect()
+            })
+            .collect();
+        // Every loop point must lie on the surface.
+        let size = loops.iter().flatten().map(|&i| norm(sub(v[i as usize], v[loops[0][0] as usize]))).fold(0.0, f64::max);
+        if uv.iter().flatten().any(|p| p.1 > 0.5 + 1e-3 * size) {
+            return None;
+        }
+        // The curved (or closed) direction becomes the first coordinate.
+        let first = if surface.closed[1] && !surface.closed[0] || (!surface.closed[0] && surface.degree[1] > surface.degree[0]) { 1 } else { 0 };
+        let other = 1 - first;
+        let (su, sv) = (surface.speed(first), surface.speed(other));
+        if surface.closed[first] {
+            let (lo, hi) = surface.domain(first);
+            let period = hi - lo;
+            let r_u = su * period / TAU;
+            let params: Vec<Vec<(f64, f64, u32)>> = uv
+                .iter()
+                .map(|r| r.iter().map(|(p, _, i)| ((p[first] - lo) / period * TAU, p[other] * sv, *i)).collect())
+                .collect();
+            let (mut open, rings) = unroll(&params, r_u);
+            match rings.len() {
+                0 => {}
+                2 => open.push(join_two(rings, TAU * r_u)?),
+                _ => return None,
+            }
+            let tris = triangulate_rings_uv(open, true);
+            let eval = |q: P2| {
+                let mut p = [0.0; 2];
+                p[first] = lo + (q[0] / r_u).rem_euclid(TAU) / TAU * period;
+                p[other] = q[1] / sv;
+                surface.eval(p[0], p[1])
+            };
+            return Some(self.refine(tris, &eval));
+        }
+        let rings = uv.iter().map(|r| r.iter().map(|(p, _, i)| ([p[first] * su, p[other] * sv], *i)).collect()).collect();
+        let tris = triangulate_rings_uv(rings, true);
+        let eval = |q: P2| {
+            let mut p = [0.0; 2];
+            p[first] = q[0] / su;
+            p[other] = q[1] / sv;
+            surface.eval(p[0], p[1])
+        };
+        Some(self.refine(tris, &eval))
+    }
+}
+
+impl Builder<'_> {
+    /// Split interior edges (and fully bounded triangles) whose midpoint
+    /// strays from the surface, adding surface points. Boundary edges are
+    /// never split, so the faces still share their edges exactly.
+    fn refine(&mut self, tris: Vec<[(P2, u32); 3]>, eval: &dyn Fn(P2) -> P3) -> Vec<[u32; 3]> {
+        // Local vertices: one per (mesh vertex, 2D position); seam copies stay apart.
+        let mut uv: Vec<P2> = Vec::new();
+        let mut gid: Vec<u32> = Vec::new();
+        let mut index: HashMap<(u32, i64, i64), usize> = HashMap::new();
+        let mut local = |p: (P2, u32)| {
+            let key = (p.1, (p.0[0] * 1e4).round() as i64, (p.0[1] * 1e4).round() as i64);
+            *index.entry(key).or_insert_with(|| {
+                uv.push(p.0);
+                gid.push(p.1);
+                uv.len() - 1
+            })
+        };
+        let mut t: Vec<[usize; 3]> = tris.into_iter().map(|tr| tr.map(&mut local)).collect();
+        let budget = t.len() * 6 + 400;
+        let pos = |gid: &[u32], k: usize, v: &[P3]| v[gid[k] as usize];
+        let tol = |len: f64| 0.05 + 0.01 * len;
+        for _round in 0..10 {
+            let mut edges: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+            for (ti, tr) in t.iter().enumerate() {
+                for k in 0..3 {
+                    let (a, b) = (tr[k], tr[(k + 1) % 3]);
+                    edges.entry((a.min(b), a.max(b))).or_default().push(ti);
+                }
+            }
+            let mut cand: Vec<(f64, (usize, usize))> = Vec::new();
+            for (&(a, b), ts) in &edges {
+                if ts.len() != 2 {
+                    continue;
+                }
+                let (pa, pb) = (pos(&gid, a, &self.mesh.vertices), pos(&gid, b, &self.mesh.vertices));
+                let mid = eval([(uv[a][0] + uv[b][0]) / 2.0, (uv[a][1] + uv[b][1]) / 2.0]);
+                let dev = dist(mid, scale(add(pa, pb), 0.5));
+                if dev > tol(dist(pa, pb)) {
+                    cand.push((dev, (a, b)));
+                }
+            }
+            // Triangles bounded only by face edges get a centre point.
+            let mut centres = Vec::new();
+            for (ti, tr) in t.iter().enumerate() {
+                let all_boundary = (0..3).all(|k| {
+                    let (a, b) = (tr[k], tr[(k + 1) % 3]);
+                    edges[&(a.min(b), a.max(b))].len() < 2
+                });
+                if !all_boundary {
+                    continue;
+                }
+                let c2 = [(uv[tr[0]][0] + uv[tr[1]][0] + uv[tr[2]][0]) / 3.0, (uv[tr[0]][1] + uv[tr[1]][1] + uv[tr[2]][1]) / 3.0];
+                let p: Vec<P3> = tr.iter().map(|&k| pos(&gid, k, &self.mesh.vertices)).collect();
+                let flat = scale(add(add(p[0], p[1]), p[2]), 1.0 / 3.0);
+                let size = dist(p[0], p[1]).max(dist(p[1], p[2])).max(dist(p[2], p[0]));
+                let c3 = eval(c2);
+                if dist(c3, flat) > tol(size) {
+                    centres.push((ti, c2, c3));
+                }
+            }
+            if (cand.is_empty() && centres.is_empty()) || t.len() > budget {
+                break;
+            }
+            cand.sort_by(|x, y| y.0.total_cmp(&x.0));
+            let mut touched = vec![false; t.len()];
+            let mut extra: Vec<[usize; 3]> = Vec::new();
+            for (ti, c2, c3) in centres {
+                touched[ti] = true;
+                let m = uv.len();
+                uv.push(c2);
+                gid.push(self.push(c3));
+                let [a, b, c] = t[ti];
+                t[ti] = [a, b, m];
+                extra.push([b, c, m]);
+                extra.push([c, a, m]);
+            }
+            for (_, (a, b)) in cand {
+                let ts = &edges[&(a, b)];
+                if ts.iter().any(|&k| touched[k]) {
+                    continue;
+                }
+                let mid2 = [(uv[a][0] + uv[b][0]) / 2.0, (uv[a][1] + uv[b][1]) / 2.0];
+                let m = uv.len();
+                uv.push(mid2);
+                gid.push(self.push(eval(mid2)));
+                for &k in ts {
+                    touched[k] = true;
+                    // Rotate so the split edge comes first: [x, y, z] with {x, y} = {a, b}.
+                    let tr = t[k];
+                    let r = (0..3).find(|&r| {
+                        let (x, y) = (tr[r], tr[(r + 1) % 3]);
+                        (x == a && y == b) || (x == b && y == a)
+                    });
+                    let Some(r) = r else { continue };
+                    let (x, y, z) = (tr[r], tr[(r + 1) % 3], tr[(r + 2) % 3]);
+                    t[k] = [x, m, z];
+                    extra.push([m, y, z]);
+                }
+            }
+            t.extend(extra);
+        }
+        t.into_iter().map(|tr| tr.map(|k| gid[k])).filter(|tr| tr[0] != tr[1] && tr[1] != tr[2] && tr[0] != tr[2]).collect()
+    }
+}
+
+/// Unroll loops around a periodic direction: `(angle, height, vertex)` per
+/// point becomes `([angle * r_u, height], vertex)` with the angle continuous
+/// along each loop. Loops that wind around (rings) are returned apart with
+/// their winding.
+#[allow(clippy::type_complexity)]
+fn unroll(loops: &[Vec<(f64, f64, u32)>], r_u: f64) -> (Vec<Vec<(P2, u32)>>, Vec<(i32, Vec<(P2, u32)>)>) {
+    let mut open = Vec::new();
+    let mut rings = Vec::new();
+    for r in loops {
+        let Some(&(first, _, _)) = r.first() else { continue };
+        let mut pts = Vec::with_capacity(r.len());
+        let mut prev = first;
+        for &(a, h, i) in r {
+            let mut d = a - prev;
+            d -= TAU * (d / TAU).round();
+            prev += d;
+            pts.push(([prev * r_u, h], i));
+        }
+        let mut close = first - prev;
+        close -= TAU * (close / TAU).round();
+        match ((prev + close - first) / TAU).round() as i32 {
+            0 => open.push(pts),
+            w => rings.push((w, pts)),
+        }
+    }
+    (open, rings)
+}
+
+/// Two rings of opposite winding joined into one polygon.
+fn join_two(mut rings: Vec<(i32, Vec<(P2, u32)>)>, period: f64) -> Option<Vec<(P2, u32)>> {
+    let (mut a, mut b) = (rings.remove(0), rings.remove(0));
+    if a.0 < 0 {
+        std::mem::swap(&mut a, &mut b);
+    }
+    (a.0 == 1 && b.0 == -1).then(|| join_rings(a.1, b.1, period))
 }
 
 /// One polygon from two rings around a periodic direction: `a` going +u over
@@ -552,7 +808,12 @@ fn area(r: &[(P2, u32)]) -> f64 {
 
 /// Triangulate an outer ring with holes (the largest ring is the outer one).
 /// Triangles follow the winding of the outer ring as given.
-fn triangulate_rings(mut rings: Vec<Vec<(P2, u32)>>, narrow: bool) -> Vec<[u32; 3]> {
+fn triangulate_rings(rings: Vec<Vec<(P2, u32)>>, narrow: bool) -> Vec<[u32; 3]> {
+    triangulate_rings_uv(rings, narrow).into_iter().map(|t| t.map(|p| p.1)).collect()
+}
+
+/// Like [`triangulate_rings`], keeping the 2D position of every corner.
+fn triangulate_rings_uv(mut rings: Vec<Vec<(P2, u32)>>, narrow: bool) -> Vec<[(P2, u32); 3]> {
     rings.retain(|r| r.len() >= 3);
     if rings.is_empty() {
         return Vec::new();
@@ -617,7 +878,7 @@ fn bridge(outer: Vec<(P2, u32)>, hole: &[(P2, u32)]) -> Vec<(P2, u32)> {
 /// Ear clipping of a counter-clockwise polygon. On unrolled surfaces
 /// (`narrow`) the ear spanning the least u is cut first, so triangles stay
 /// within a few sampling steps of angle and follow the surface.
-fn ear_clip(mut poly: Vec<(P2, u32)>, narrow: bool) -> Vec<[u32; 3]> {
+fn ear_clip(mut poly: Vec<(P2, u32)>, narrow: bool) -> Vec<[(P2, u32); 3]> {
     let mut tris = Vec::new();
     let cross2 = |a: P2, b: P2, c: P2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     let inside = |p: P2, a: P2, b: P2, c: P2| cross2(a, b, p) >= 0.0 && cross2(b, c, p) >= 0.0 && cross2(c, a, p) >= 0.0;
@@ -649,12 +910,12 @@ fn ear_clip(mut poly: Vec<(P2, u32)>, narrow: bool) -> Vec<[u32; 3]> {
         let i = order.iter().map(|&(_, i)| i).find(|&i| is_ear(i)).or(order.first().map(|o| o.1)).unwrap_or(0);
         let (a, b, c) = corner(i);
         if a.1 != b.1 && b.1 != c.1 && a.1 != c.1 {
-            tris.push([a.1, b.1, c.1]);
+            tris.push([a, b, c]);
         }
         poly.remove(i);
     }
     if poly.len() == 3 && poly[0].1 != poly[1].1 && poly[1].1 != poly[2].1 && poly[0].1 != poly[2].1 {
-        tris.push([poly[0].1, poly[1].1, poly[2].1]);
+        tris.push([poly[0], poly[1], poly[2]]);
     }
     tris
 }
@@ -716,12 +977,64 @@ pub fn solid_cache_mesh(record: &[u8]) -> Option<Mesh> {
     (!mesh.triangles.is_empty()).then_some(mesh)
 }
 
+/// Distance from `p` to the surface of a face, for checking meshes (`None`
+/// for surfaces without a distance function).
+pub fn surface_distance(xt: &Xt, face: u16, p: P3) -> Option<f64> {
+    let s = xt.node(xt.node(Some(face))?.ptr("surface"))?;
+    let at = |k: &str| s.vector(k).map(|v| scale(v, MM_PER_UNIT));
+    let r = |k: &str| s.real(k).map(|v| v * MM_PER_UNIT);
+    Some(match s.node_type {
+        PLANE => dot(sub(p, at("pvec")?), unit(s.vector("normal")?)).abs(),
+        CYLINDER => {
+            let d = sub(p, at("pvec")?);
+            let a = unit(s.vector("axis")?);
+            (norm(sub(d, scale(a, dot(d, a)))) - r("radius")?).abs()
+        }
+        SPHERE => (norm(sub(p, at("centre")?)) - r("radius")?).abs(),
+        TORUS => {
+            let d = sub(p, at("centre")?);
+            let a = unit(s.vector("axis")?);
+            let h = dot(d, a);
+            let rho = norm(sub(d, scale(a, h))) - r("major_radius")?;
+            ((rho * rho + h * h).sqrt() - r("minor_radius")?).abs()
+        }
+        B_SURFACE => [true, false]
+            .into_iter()
+            .filter_map(|h| crate::nurbs::Surface::from_node(xt, s, h))
+            .map(|f| f.invert(p).1)
+            .fold(f64::MAX, f64::min),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn ring(pts: &[P2], first: u32) -> Vec<(P2, u32)> {
         pts.iter().enumerate().map(|(i, &p)| (p, first + i as u32)).collect()
+    }
+
+    #[test]
+    fn refinement_keeps_face_edges_and_follows_the_surface() {
+        // Half a cylinder (radius 10, height 20) given by its four corners only.
+        let xt = Xt::default();
+        let mut b = Builder { xt: &xt, polylines: &[], used: Vec::new(), mesh: Mesh::default(), vertex_ids: HashMap::new(), edge_samples: HashMap::new() };
+        let r = 10.0;
+        let eval = move |q: P2| [r * (q[0] / r).cos(), r * (q[0] / r).sin(), q[1]];
+        let corners: Vec<P2> = vec![[0.0, 0.0], [PI * r, 0.0], [PI * r, 20.0], [0.0, 20.0]];
+        let ring: Vec<(P2, u32)> = corners.iter().map(|&q| (q, b.push(eval(q)))).collect();
+        let tris = b.refine(triangulate_rings_uv(vec![ring], true), &eval);
+        assert!(tris.len() > 2, "{tris:?}");
+        for p in &b.mesh.vertices {
+            assert!(((p[0] * p[0] + p[1] * p[1]).sqrt() - r).abs() < 1e-9);
+        }
+        // The four face edges are still single edges between the corners.
+        for k in 0..4u32 {
+            let (a, c) = (k, (k + 1) % 4);
+            let n = tris.iter().filter(|t| (0..3).any(|i| t[i] == a && t[(i + 1) % 3] == c)).count();
+            assert_eq!(n, 1, "edge {a}-{c} in {tris:?}");
+        }
     }
 
     #[test]

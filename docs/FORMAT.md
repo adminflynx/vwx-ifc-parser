@@ -200,14 +200,19 @@ Tras la caja de la capa (termina en 0x1FC; 0x1F0 en VW2018/2019) viene un bloque
 cuyo largo depende de la versión que guardó, no de la revisión de formato: 18 bytes
 hasta VW2024, 36 en VW2025 y 34 en VW2026. Termina en un campo X (`f64`, casi
 siempre 1000; 1219,2 en Theater, 1250 en WallTest) seguido de `u16` 1, y la escala
-es el `f64` en X + 0x6C (142 de 143 capas). Solo el bloque de VW2026 trae elevación
-y altura de muro por defecto, en X − 0x10 y X − 8 (0x20E y 0x216). Confirmado en
-floor-plan: las capas "FF" están a 3550 y las "GF" a 0. Las z de los objetos son
+es el `f64` en X + 0x6C (142 de 143 capas). Elevación y altura de muro por defecto
+van en X − 0x10 y X − 8 (0x20E y 0x216 en VW2026). Confirmado en floor-plan
+(VW2026): las capas "FF" están a 3550 y las "GF" a 0. En el bloque de 18 bytes de
+las versiones anteriores esas dos posiciones caen en los últimos 16 bytes, que son
+cero en las 62 capas del corpus (ninguna capa elevada): se leen igual, sin
+confirmar con un valor distinto de cero. Las z de los objetos son
 relativas a la elevación de su capa. Antes se leía 0x20E en todo VW2019+, lo que
-en archivos de VW2022/2024 tomaba X (1000) como elevación. En las otras versiones
-la elevación no se ha encontrado (ningún archivo del corpus tiene capas a distinta
-altura) y queda en 0.
-El tipo de capa (diseño u hoja) aún no se distingue.
+en archivos de VW2022/2024 tomaba X (1000) como elevación.
+**Tipo de capa:** `u16` en X + 0x2E: 1 = diseño, 2 = hoja, en todas las versiones
+(0x23C en VW2022, 0x230 en VW2018). Las 16 capas con 2 son las numeradas como
+hojas ("1 Full Stage Conversion", "[Sheet Title]"); las capas de hoja también
+tienen la caja infinita. El número de hoja va antes del título al final del
+registro (cadena con su largo); el modelo solo guarda el título.
 
 ### 1.9 Matrices y extrusiones (tipo 24)
 
@@ -354,8 +359,21 @@ Corpus: 4322/4332 cuerpos leídos; 2182 de 2259 sólidos salen como malla cerrad
   demás curvas toman la polilínea de la caché con los mismos extremos) y cada cara
   se triangula en el plano de parámetros de su superficie: proyección en planos,
   (ángulo, altura) desenrollado en cilindros, conos, esferas y toros (dos anillos
-  se unen por una costura; un anillo cierra en el polo), cosido por longitud de
-  arco en caras tubulares de otras superficies, y proyección en el resto. El modelo
+  se unen por una costura; un anillo cierra en el polo), (u, v) en B-superficies,
+  cosido por longitud de arco en caras tubulares de otras superficies, y
+  proyección en el resto. Los toros son periódicos en los dos sentidos: se
+  desenrolla el sentido en que dan la vuelta los lazos (eje o tubo). Después se
+  parten las aristas interiores (nunca las del borde, para no romper el cierre)
+  cuyo punto medio se aleja de la superficie, con puntos nuevos sobre ella.
+  Triángulos cuyo centro queda sobre su superficie (tolerancia 0,1 mm + 5 % del
+  lado): planos 100 %, cilindros 98,9 %, esferas 97,6 % (antes 58 %), toros 95,5 %
+  (antes 54 %), B-superficies 96,8 % (antes 50 %).
+- **B-superficies (124 → 126):** puntos de control con v variando más rápido
+  (`iu · n_v + iv`; con u primero solo 484 de 1490 vértices caen en la superficie,
+  con v primero 1464); racionales con peso como cuarta coordenada; nudos = valores
+  distintos (128) con multiplicidades (127) que suman `n + grado + 1`, también en las
+  periódicas. Los puntos del borde se invierten sobre la superficie (rejilla por
+  tramo de nudos y Gauss-Newton amortiguado). El modelo
   agrega `Geometry::Mesh` al objeto dueño: 972/1000 sólidos CSG, además de
   extrusiones, plug-ins y superficies NURBS (113, como lámina). Los grupos dentro de
   muros guardan piezas y caras del muro y se omiten.
@@ -407,8 +425,8 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
    resultante o solo los parámetros? En parte: muros y losas tienen sus parámetros
    decodificados; el cuerpo calculado está como Parasolid XT en el tipo 114 (secciones
    1.12 y 1.15), ya convertido a malla.
-10. ~~Lectura del Parasolid XT binario~~ (resuelto, sección 1.15). Falta: evaluar
-    B-superficies (hoy se proyectan o se cosen) y los nodos 60, 163 y 184.
+10. ~~Lectura del Parasolid XT binario~~ (resuelto, sección 1.15). Falta: superficies
+    de barrido (67) y desfase, que se proyectan o se cosen, y los nodos 60, 163 y 184.
 11. Parámetros de las operaciones de un operando (16, 17, 19).
 12. Curvas y superficies NURBS (111, 113): ~950 de cada una, casi todas en Payne y
     SkatePark2. Las superficies ya salen como malla desde su caché 114. De las curvas
@@ -417,13 +435,15 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
     tramo es `{u32 puntos, u32 nudos, u32 grado, u32}` seguido de los puntos
     (x, y, z, peso) y los nudos en `f64`. Falta: la cabecera previa (cambia según la
     versión) y las 30 curvas sueltas dentro de grupos.
-13. Elevación de capa antes de VW2026 y capas de hoja frente a diseño: no aparecen en
-    el bloque de la capa (sección 1.8b); quizá en otro registro.
+13. Elevación de capa antes de VW2026: se lee en X − 0x10 como en VW2026, pero
+    falta un archivo anterior con capas elevadas para confirmarlo (sección 1.8b).
+    ~~Capas de hoja~~ (resuelto, X + 0x2E).
 
 ## 4. Bitácora
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-29 | 67 públicos de GitHub | Capas de hoja (X + 0x2E = 2, 16 capas). B-superficies evaluadas (v varía más rápido); refinamiento de mallas sobre la superficie y toros en ambos sentidos: 96,8 % de triángulos de B-superficie sobre ella (antes 50 %); 2215 cuerpos cerrados. |
 | 2026-11-29 | 67 públicos de GitHub | Parasolid XT leído (4322/4332) y triangulado: mallas cerradas en 2182/2259 sólidos, 972/1000 CSG con malla. Unidades XT × 10000 = mm. Muros: los puntos son el eje central. |
 | 2026-11-28 | 67 públicos de GitHub | UUID persistente de cada objeto en 0x38; ahora es el id del modelo. |
 | 2026-11-28 | 67 públicos de GitHub | Capas: bloque de largo variable según la versión que guardó; escala en todas, elevación solo en VW2026 (corrige elevación 1000 falsa en VW2022/2024). |

@@ -13,6 +13,7 @@ pub mod geometry;
 pub mod header;
 pub mod hexdump;
 pub mod names;
+pub mod nurbs;
 pub mod parasolid;
 pub mod record;
 pub mod recordfmt;

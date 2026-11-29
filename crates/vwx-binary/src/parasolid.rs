@@ -65,6 +65,25 @@ impl Node {
             _ => None,
         }
     }
+    /// Integer field of any width (`d`, `n`, `c`/`l`/`u`).
+    pub fn int(&self, name: &str) -> Option<i64> {
+        match self.get(name)? {
+            Value::Int(v) => v.first().map(|&x| x as i64),
+            Value::Short(v) => v.first().map(|&x| x as i64),
+            Value::Byte(v) => v.first().map(|&x| x as i64),
+            _ => None,
+        }
+    }
+    /// All values of a numeric field as reals (knots, vertices, multiplicities).
+    pub fn reals(&self, name: &str) -> Option<Vec<f64>> {
+        Some(match self.get(name)? {
+            Value::Real(v) => v.clone(),
+            Value::Int(v) => v.iter().map(|&x| x as f64).collect(),
+            Value::Short(v) => v.iter().map(|&x| x as f64).collect(),
+            Value::Byte(v) => v.iter().map(|&x| x as f64).collect(),
+            _ => return None,
+        })
+    }
     pub fn byte(&self, name: &str) -> Option<u8> {
         match self.get(name) {
             Some(Value::Byte(v)) => v.first().copied(),
@@ -123,6 +142,8 @@ pub mod types {
     pub const CONE: u16 = 52;
     pub const SPHERE: u16 = 53;
     pub const TORUS: u16 = 54;
+    pub const B_SURFACE: u16 = 124;
+    pub const NURBS_SURF: u16 = 126;
     pub const TRIMMED_CURVE: u16 = 133;
 }
 

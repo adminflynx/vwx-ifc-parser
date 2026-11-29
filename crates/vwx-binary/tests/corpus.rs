@@ -286,7 +286,7 @@ fn csg_solids_reference_their_operands() {
 
 #[test]
 fn layers_get_a_scale() {
-    let (mut n, mut scaled) = (0, 0);
+    let (mut n, mut scaled, mut sheets) = (0, 0, 0);
     for f in corpus() {
         let bytes = std::fs::read(&f).unwrap();
         let Ok(h) = Header::parse(&bytes) else { continue };
@@ -298,10 +298,13 @@ fn layers_get_a_scale() {
         for l in &doc.layers {
             n += 1;
             scaled += usize::from(l.scale.is_some());
+            sheets += usize::from(l.kind == vwx_model::LayerKind::Sheet);
         }
     }
-    eprintln!("layers with a scale: {scaled}/{n}");
+    eprintln!("layers with a scale: {scaled}/{n}; sheet layers {sheets}");
     assert!(scaled * 100 >= n * 95, "{scaled}/{n}");
+    // Sheet layers exist in the corpus (16, all titled like sheets).
+    assert!(n == 0 || (sheets > 0 && sheets < n / 2), "{sheets}/{n}");
 }
 
 #[test]
