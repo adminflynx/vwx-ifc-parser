@@ -2,7 +2,7 @@
 //! geo-referencing (aux record `GRef`).
 
 use crate::record::RawRecord;
-use vwx_model::Georeference;
+use vwx_model::{CustomProperty, CustomPropertySet, Georeference};
 
 /// Display units of the document, from the header prefix block.
 #[derive(Debug, Clone, PartialEq)]
@@ -130,8 +130,105 @@ fn epsg(wkt: &str) -> Option<u32> {
     wkt[i + 6..].trim_start_matches([',', ' ', '"']).split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
+/// Aux record FourCC of the IFC Data Manager's custom property sets.
+const CUSTOM_PSETS_FOURCC: &[u8; 4] = b"TSPC";
+
+/// User-defined IFC property sets: the `CustomPSetsData` XML of the `CPST`
+/// aux record (bytes `TSPC`), UTF-16LE with a BOM after a few u32 lengths:
+///
+/// ```xml
+/// <CustomPSetsData><CustomPSets version="1">
+///   <CustomPSet enabled="true" name="A-G32-ePset-Window-nbl_All">
+///     <Field name="BurglarResistant"><DataType>IfcBoolean</DataType><Unit>0</Unit></Field>
+/// ```
+pub fn custom_property_sets(recs: &[RawRecord<'_>]) -> Vec<CustomPropertySet> {
+    let Some(r) = recs.iter().find(|r| r.fourcc() == Some(*CUSTOM_PSETS_FOURCC)) else { return Vec::new() };
+    let Some(xml) = utf16_from(r.data, "<") else { return Vec::new() };
+    parse_custom_psets(&xml)
+}
+
+fn parse_custom_psets(xml: &str) -> Vec<CustomPropertySet> {
+    let mut out = Vec::new();
+    for set in xml.split("<CustomPSet ").skip(1) {
+        let head = &set[..set.find('>').unwrap_or(set.len())];
+        let Some(name) = attr(head, "name") else { continue };
+        let body = &set[..set.find("</CustomPSet>").unwrap_or(set.len())];
+        let properties = body
+            .split("<Field ")
+            .skip(1)
+            .filter_map(|f| {
+                let head = &f[..f.find('>').unwrap_or(f.len())];
+                Some(CustomProperty {
+                    name: attr(head, "name")?,
+                    data_type: element(f, "DataType").unwrap_or_default(),
+                    unit: element(f, "Unit"),
+                })
+            })
+            .collect();
+        out.push(CustomPropertySet { name, enabled: attr(head, "enabled").as_deref() != Some("false"), properties });
+    }
+    out
+}
+
+fn attr(tag: &str, name: &str) -> Option<String> {
+    let k = format!("{name}=\"");
+    let i = tag.find(&k)? + k.len();
+    let len = tag[i..].find('"')?;
+    Some(unescape(&tag[i..i + len]))
+}
+
+fn element(s: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}>");
+    let i = s.find(&open)? + open.len();
+    let len = s[i..].find('<')?;
+    Some(unescape(s[i..i + len].trim()))
+}
+
+/// XML character references and the five predefined entities.
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let Some(end) = tail.find(';') else {
+            out.push_str(tail);
+            return out;
+        };
+        let entity = &tail[1..end];
+        let c = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            e if e.starts_with("#x") => u32::from_str_radix(&e[2..], 16).ok().and_then(char::from_u32),
+            e if e.starts_with('#') => e[1..].parse().ok().and_then(char::from_u32),
+            _ => None,
+        };
+        match c {
+            Some(c) => out.push(c),
+            None => out.push_str(&tail[..=end]),
+        }
+        rest = &tail[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn custom_psets_xml_is_read() {
+        let xml = "<?xml version=\"1.0\"?>\n<CustomPSetsData>\n  <CustomPSets version=\"1\">\n    <CustomPSet enabled=\"true\" name=\"A&amp;B\">\n      <Field name=\"IssueDate&#x9;\">\n        <DataType>IfcText</DataType>\n        <Unit>0</Unit>\n      </Field>\n      <Field name=\"Safe\"><DataType>IfcBoolean</DataType><Unit>0</Unit></Field>\n    </CustomPSet>\n    <CustomPSet enabled=\"false\" name=\"Off\">\n    </CustomPSet>\n  </CustomPSets>\n</CustomPSetsData>";
+        let sets = parse_custom_psets(xml);
+        assert_eq!(sets.len(), 2);
+        assert_eq!((sets[0].name.as_str(), sets[0].enabled, sets[0].properties.len()), ("A&B", true, 2));
+        assert_eq!((sets[0].properties[0].name.as_str(), sets[0].properties[0].data_type.as_str()), ("IssueDate\t", "IfcText"));
+        assert_eq!(sets[0].properties[1].unit.as_deref(), Some("0"));
+        assert!(!sets[1].enabled && sets[1].properties.is_empty());
+    }
+
     use super::*;
 
     #[test]

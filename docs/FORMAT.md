@@ -155,6 +155,22 @@ Ver `crates/vwx-binary/src/recordfmt.rs`. Resumen:
 `prmN_value`) guardan los property sets como tríos de texto. Ejemplo real: un muro
 con `IfcWallStandardCase`, su GUID y `Pset_WallCommon.IsExternal = 1`.
 
+**Tipo de cada propiedad (`prmN_type`, entero):** el byte bajo es el tipo del valor,
+según los valores del corpus: 1 atributo de entidad (`ObjectPlacement`,
+`OwnerHistory`), 2 real, 3 booleano guardado como 0 / −1 (el `TRUE` de Pascal), 4
+entero, 5 entero escrito como real (`NumberOfRiser` "8.0000000000"), 7 texto, 8
+enumeración (`PredefinedType` "GUARDRAIL"). Los bits 0x4000 y 0x8000 son banderas sin
+identificar (0x4000 va en casi todos los valores vacíos). El modelo convierte cada
+valor según ese tipo (antes "−1" salía como entero y "11" de un texto como número).
+
+**Property sets propios (`CPST`, bytes `TSPC`):** registro aux con el XML
+`CustomPSetsData` (UTF-16LE con BOM tras unos `u32` de longitud): cada
+`<CustomPSet enabled name>` tiene `<Field name>` con `<DataType>` (`IfcText`,
+`IfcBoolean`, `IfcReal`, `IfcInteger`…) y `<Unit>` (0 en todo el corpus). No hay más
+secciones. Corpus: 19 archivos, 38 conjuntos y 912 propiedades, en
+`Document::custom_property_sets`. Los nombres se guardan tal cual, a veces con un
+tabulador al final (`IssueDate&#x9;`).
+
 Corrección: en VW2021+ el bloque de valores no empieza en P+8 sino en **P+6+N**:
 tras el índice del formato hay un `u16` con el número de campos N y un byte de
 bandera por campo. El P+8 de antes solo funcionaba con formatos de 2 campos (los
@@ -601,8 +617,8 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
    (`vwx find --text`)
 7. Codificación de coordenadas: dibujar valores reconocibles (1234.5 mm) y buscarlos
    con `vwx find --number`.
-8. ~~Registros y property sets IFC~~ (resuelto; falta el XML `CustomPSetsData` del bloque `TSPC`
-   y el significado de `prmN_type`).
+8. ~~Registros y property sets IFC~~ (resuelto, también el XML `CustomPSetsData` y el byte
+   bajo de `prmN_type`; faltan las banderas 0x4000 y 0x8000).
 9. Geometría de objetos paramétricos (muros, losas, plug-ins): ¿se guarda la geometría
    resultante o solo los parámetros? En parte: muros y losas tienen sus parámetros
    decodificados; el cuerpo calculado está como Parasolid XT en el tipo 114 (secciones
@@ -629,6 +645,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-30 | 19 con Data Manager | `prmN_type`: byte bajo = tipo de valor (real, booleano 0/−1, entero, texto, enumeración); valores IFC tipados. XML `CustomPSetsData` (38 conjuntos, 912 propiedades). |
 | 2026-11-30 | marionette, SkatePark2 | Estilos con nombre y sus capas en `Document::styles`: 6 de losa y 30 de muro en el corpus. Techo 83: caras 71 hijas, cada una con una 71 duplicada. Referencia losa → estilo no encontrada. |
 | 2026-11-30 | 55 VW2018+ | Visibilidad de capas (0xD8 / 0xCC) y clases (0xB6 / 0xAE): 56 capas y 76 clases ocultas. |
 | 2026-11-30 | 55 VW2018+, WallTest, bedlam | Unidades de pantalla en el bloque de prefijo (0x118 / 0x10C): factor, nombre y marca, 55/55. Georreferencia (`GRef`): latitud, longitud, x, y proyectadas, WKT y EPSG (10 archivos). |

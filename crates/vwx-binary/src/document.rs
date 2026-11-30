@@ -238,6 +238,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
         symbol_definitions: Vec::new(),
         materials: Vec::new(),
         styles: Vec::new(),
+        custom_property_sets: crate::settings::custom_property_sets(&recs),
         objects: Vec::new(),
     };
 

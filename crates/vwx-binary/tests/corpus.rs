@@ -608,3 +608,26 @@ fn styles_are_listed_with_their_layers() {
     eprintln!("styles (kind: total, with tiling layers): {by_kind:?}");
     assert!(by_kind.values().all(|&(n, ok)| ok == n), "{by_kind:?}");
 }
+
+#[test]
+fn custom_property_sets_are_read() {
+    let (mut files, mut sets, mut props, mut typed) = (0, 0, 0, 0);
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(c) = vwx_binary::Container::parse(&bytes) else { continue };
+        let Ok(doc) = vwx_binary::document::build(&c, None) else { continue };
+        if doc.custom_property_sets.is_empty() {
+            continue;
+        }
+        files += 1;
+        for s in &doc.custom_property_sets {
+            sets += 1;
+            for p in &s.properties {
+                props += 1;
+                typed += usize::from(p.data_type.starts_with("Ifc"));
+            }
+        }
+    }
+    eprintln!("files with custom psets {files}: {sets} sets, {props} properties, {typed} with an Ifc type");
+    assert_eq!(typed, props);
+}

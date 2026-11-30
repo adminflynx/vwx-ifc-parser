@@ -47,6 +47,10 @@ pub struct Document {
     /// `IfcMaterialLayerSet`).
     #[serde(default)]
     pub styles: Vec<Style>,
+    /// Property sets defined by the user in the IFC Data Manager
+    /// (`IfcPropertySetTemplate`).
+    #[serde(default)]
+    pub custom_property_sets: Vec<CustomPropertySet>,
     #[serde(default)]
     pub objects: Vec<Object>,
 }
@@ -94,6 +98,26 @@ pub struct Georeference {
     /// Coordinate system as OGC WKT (`IfcProjectedCRS`).
     #[serde(default)]
     pub wkt: Option<String>,
+}
+
+/// A user-defined IFC property set: its name and the type of each property.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CustomPropertySet {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub properties: Vec<CustomProperty>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CustomProperty {
+    pub name: String,
+    /// IFC measure or value type, e.g. "IfcText", "IfcBoolean", "IfcReal".
+    pub data_type: String,
+    /// Unit code as stored (0 in every sample).
+    #[serde(default)]
+    pub unit: Option<String>,
 }
 
 /// Kind of object a [`Style`] applies to.

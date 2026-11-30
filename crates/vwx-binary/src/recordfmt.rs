@@ -191,14 +191,44 @@ pub fn pset_properties(values: &[(String, Value)]) -> Vec<(String, Value)> {
         if name.is_empty() {
             continue;
         }
+        let kind = match get(&format!("prm{i}_type")) {
+            Some(Value::Int(t)) => Some(*t),
+            Some(Value::Text(t)) => t.parse().ok(),
+            _ => None,
+        };
         let value = match value {
-            Some(Value::Text(t)) => parse_ifc_text(t),
+            Some(Value::Text(t)) => typed_ifc_value(t, kind),
             Some(v) => v.clone(),
             None => Value::Text(String::new()),
         };
         out.push((name.clone(), value));
     }
     out
+}
+
+/// Value of an IFC property from its text and its `prmN_type`. The low byte
+/// of the type is the kind of value, as the corpus shows it: 1 an entity
+/// attribute (`ObjectPlacement`, `OwnerHistory`), 2 a real, 3 a boolean
+/// stored as 0 / -1 (Pascal `TRUE`), 4 an integer, 5 an integer written as
+/// a real (`NumberOfRiser` "8.0000000000"), 7 text, 8 an enumeration
+/// (`PredefinedType` "GUARDRAIL"). Bits 0x4000 and 0x8000 are flags of
+/// unknown meaning (0x4000 is set on most empty values). Without a type the
+/// text is read as a number or boolean when it looks like one.
+fn typed_ifc_value(t: &str, kind: Option<i64>) -> Value {
+    let real = || t.trim().parse::<f64>().ok();
+    match kind.map(|k| k & 0xFF) {
+        Some(2) => real().map_or_else(|| Value::Text(t.to_string()), Value::Real),
+        Some(3) => match t.trim() {
+            "0" | "FALSE" | "False" | "false" => Value::Bool(false),
+            "" => Value::Text(String::new()),
+            s if s.parse::<f64>().is_ok_and(|v| v != 0.0) => Value::Bool(true),
+            "TRUE" | "True" | "true" => Value::Bool(true),
+            _ => Value::Text(t.to_string()),
+        },
+        Some(4) | Some(5) => real().filter(|v| v.fract() == 0.0 && v.abs() < 9e15).map_or_else(|| Value::Text(t.to_string()), |v| Value::Int(v as i64)),
+        Some(1) | Some(7) | Some(8) => Value::Text(t.to_string()),
+        _ => parse_ifc_text(t),
+    }
 }
 
 /// IFC property values are stored as text; turn obvious numbers back into numbers.
@@ -219,6 +249,17 @@ fn parse_ifc_text(t: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ifc_values_follow_their_type() {
+        assert_eq!(typed_ifc_value("-1", Some(16387)), Value::Bool(true));
+        assert_eq!(typed_ifc_value("0", Some(3)), Value::Bool(false));
+        assert_eq!(typed_ifc_value("774.69999", Some(2)), Value::Real(774.69999));
+        assert_eq!(typed_ifc_value("8.0000000000", Some(5)), Value::Int(8));
+        assert_eq!(typed_ifc_value("11", Some(7)), Value::Text("11".into()));
+        assert_eq!(typed_ifc_value("GUARDRAIL", Some(8)), Value::Text("GUARDRAIL".into()));
+        assert_eq!(typed_ifc_value("12", None), Value::Int(12));
+    }
 
     fn field(type_code: u16, off: u16, name: &str) -> Vec<u8> {
         let mut f = vec![0u8; FIELD_SIZE];
@@ -267,6 +308,7 @@ mod tests {
         r.extend(&val);
         let vals = fmt.values(&rec(RECORD_TYPE, &r)).unwrap();
         assert_eq!(vals[0], ("prm0_name".into(), Value::Text("IsExternal".into())));
-        assert_eq!(pset_properties(&vals), vec![("IsExternal".into(), Value::Int(1))]);
+        // prm0_type 3: a boolean.
+        assert_eq!(pset_properties(&vals), vec![("IsExternal".into(), Value::Bool(true))]);
     }
 }
