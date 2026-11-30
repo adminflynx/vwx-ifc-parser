@@ -25,6 +25,7 @@ a 31 (2026). La lista de archivos usados está en `samples/private/public/MANIFE
 
 | Offset | Tipo | Contenido |
 |---|---|---|
+| 2026-11-30 | 9 archivos nuevos de GitHub (76 en total; uno de VW2027) | Elevación de capa en VW2025 (0x20E y 0x216, X − 0x12 y X − 0xA). Con el corpus nuevo: 5509/5509 cuerpos XT, 9393/9393 plug-ins, 121/121 aberturas; los muros sin estilo de VW2025 no tienen lista de componentes. |
 | 2026-11-29 | bedlam, WallTest | Función de las capas (`u16` antes de la clase). Vanos de símbolos y rebajes leídos del cuerpo del muro: todas las aberturas con tamaño y antepecho. |
 | 2026-11-29 | WallTest, Theater, bedlam | Componentes de muro (tipo 69, propio o del estilo 127): nombre, clase, material y bordes; 265/265 muros cubiertos por sus capas. |
 | 2026-11-29 | bedlam, WallTest, Theater | Ranuras de campos de registro (material, textura, símbolo, clase, relleno: `i32`; color `u16`; grosor `u8`): las puertas y ventanas VW2025+ ya tienen parámetros (8528/8528 plug-ins). Aberturas en muros: posición por el eje y vano bruto por área y perímetro, 81/81 coinciden con la malla del muro. |
@@ -264,7 +265,12 @@ hasta VW2024, 36 en VW2025 y 34 en VW2026. Termina en un campo X (`f64`, casi
 siempre 1000; 1219,2 en Theater, 1250 en WallTest) seguido de `u16` 1, y la escala
 es el `f64` en X + 0x6C (142 de 143 capas). Elevación y altura de muro por defecto
 van en X − 0x10 y X − 8 (0x20E y 0x216 en VW2026). Confirmado en floor-plan
-(VW2026): las capas "FF" están a 3550 y las "GF" a 0. En el bloque de 18 bytes de
+(VW2026): las capas "FF" están a 3550 y las "GF" a 0. **VW2025** (bloque de 36
+bytes, X en 0x220) las guarda en las mismas posiciones absolutas 0x20E y 0x216, es
+decir X − 0x12 y X − 0xA: en bedlam-fringe (VW2025) "Stage" está a 400, "First
+Floor" a 3550 (con sus muros con base absoluta 3550), "Rig" y "Lighting" a 4400, y
+la altura de muro por defecto es 3000. Leerlas en X − 0x10 daba números
+desnormalizados (3,5e−310), que ahora se descartan. En el bloque de 18 bytes de
 las versiones anteriores esas dos posiciones caen en los últimos 16 bytes, que son
 cero en las 62 capas del corpus (ninguna capa elevada): se leen igual, sin
 confirmar con un valor distinto de cero. Las z de los objetos son
@@ -507,8 +513,9 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
     tramo es `{u32 puntos, u32 nudos, u32 grado, u32}` seguido de los puntos
     (x, y, z, peso) y los nudos en `f64`. Falta: la cabecera previa (cambia según la
     versión) y las 30 curvas sueltas dentro de grupos.
-13. Elevación de capa antes de VW2026: se lee en X − 0x10 como en VW2026, pero
-    falta un archivo anterior con capas elevadas para confirmarlo (sección 1.8b).
+13. Elevación de capa: confirmada en VW2025 y VW2026; hasta VW2024 se lee en
+    X − 0x10, pero sigue faltando un archivo de esas versiones con capas elevadas
+    (sección 1.8b).
     ~~Capas de hoja~~ (resuelto, X + 0x2E).
 
 ## 4. Bitácora

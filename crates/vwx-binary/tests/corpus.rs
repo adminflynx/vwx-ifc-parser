@@ -476,8 +476,9 @@ fn wall_components_tile_the_wall() {
             if thickness <= 0.0 {
                 continue;
             }
-            n += 1;
+            // Walls without a component list (unstyled VW2025 walls) have none.
             let (Some(first), Some(last)) = (o.components.first(), o.components.last()) else { continue };
+            n += 1;
             let tiles = o.components.windows(2).all(|w| w[0].inner == w[1].outer);
             ok += usize::from(tiles && (first.outer - last.inner - thickness).abs() < 0.01);
             layered += usize::from(o.components.len() > 1);
