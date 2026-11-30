@@ -248,9 +248,9 @@ pub struct WallComponent {
     /// Material resource name, when the component has one.
     #[serde(default)]
     pub material: Option<String>,
-    /// Vectorworks component function: 0 none, 1 load-bearing, 2 insulation,
-    /// 3 interior finish, 4 exterior finish, 5 air gap (from the names and
-    /// classes of 205 components in the corpus).
+    /// Vectorworks component function, as `GetComponentFunction` numbers it:
+    /// 0 other, 1 load-bearing, 2 insulation, 3 inner finish, 4 outer
+    /// finish, 5 air gap.
     #[serde(default)]
     pub function: u16,
     pub outer: f64,

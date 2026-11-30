@@ -207,9 +207,9 @@ uniones y recortes, está en el sólido CSG hijo (sección 1.15).
 0xF7 del muro (VW2019+). También cuelga de losas (71), plug-ins (86) y estilos 102 y
 107. Tiene un `u16` con el número de capas y luego capas de tamaño fijo. Cada capa
 empieza con su nombre (UTF-16, 64 unidades; tras el NUL queda basura de memoria) y
-lleva `u16` función (0 ninguna, 1 portante, 2 aislamiento, 3 acabado interior,
+lleva `u16` función (0 otra, 1 portante, 2 aislamiento, 3 acabado interior,
 4 acabado exterior, 5 cámara de aire; deducido de los nombres y clases de 205
-capas, incluidas las japonesas), `u32` clase, `u32` material (índices de la tabla de nombres) y
+capas y confirmado con `GetComponentFunction` de la referencia de VectorScript), `u32` clase, `u32` material (índices de la tabla de nombres) y
 dos `f64`: el borde exterior y el interior, medidos desde el eje y positivos a la
 izquierda del sentido de dibujo.
 
