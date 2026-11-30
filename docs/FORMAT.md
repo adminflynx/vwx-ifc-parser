@@ -50,12 +50,26 @@ El cuerpo descomprimido es una secuencia plana de registros que lo cubre exactam
 | Offset | Tipo | Contenido |
 |---|---|---|
 | 0x00 | u32 | Longitud del registro, incluido este campo |
-| 0x08 | u32 | 0x05792CA4 en la mayoría (desconocido) |
+| 0x04 | u32 | Siempre 0 |
+| 0x08 | u32 | 0x05792CA4 (72 %) o 0. Siempre presente en los registros con 0x2F terminado en 1 y tras un marcador de fin de lista (62783 de 62841); mezclado en los registros de datos. Significado desconocido |
+| 0x0C | u32 | Siempre 0 |
+| 0x10 | u64 | Dirección guardada, distinta de cero cuando el registro **tiene lista de hijos** (182797 de 183295 registros con hijos; 117 sin hijos). La referencia 0x26 de los hijos difiere de ella en múltiplos de 0x288 |
+| 0x18 | u8 | 0, salvo en los marcadores de fin (tipo 0), donde varía (no es la cuenta de la lista) |
 | 0x19 | u8 | **Tipo de objeto**, misma numeración que `GetTypeN` |
-| 0x1A | u8 | Índice dentro del tipo (clases, formatos de registro) |
+| 0x1A | u32 | Índice en la tabla de nombres (nombre del objeto; índice dentro del tipo en clases y formatos) |
+| 0x1E | u8 | 0; 8 en 377 de 1372 sólidos CSG, 0x40 en unos pocos objetos 2D |
 | 0x1F | u8 | Banderas (0x40, 0x41, 0x48, 0xC0) |
 | 0x20 | u16 | Índice de clase (tabla de nombres) en objetos dibujables |
+| 0x22 | u16 | Siempre 0 |
+| 0x24 | i16 | Varía en los objetos dibujables (8, 120, −241, −129…), parece un campo de bits; desconocido |
 | 0x26 | u64 | Referencia a la lista contenedora (dirección de memoria al guardar) |
+| 0x2E | u8 | 0 (0x20 en 0,1 %) |
+| 0x2F | u8 | Nibble bajo: 1 en objetos gráficos, capas y clases; 2 en registros de datos (aux 76, registros 48, recursos); los grupos tienen ambos. Nibble alto 0, 1 o 2 (más a menudo 1), desconocido |
+| 0x30 | u16 | Siempre 0 |
+| 0x32 | i32 | 0 en el 97 %; −1, valores pequeños (1, 9, 410, 6854…) y, con el bit alto, 0x80000146/0x80000147 en todos los objetos 2D de la capa de corte de Payne, los que están en un plano vertical (sección 1.7): probablemente la referencia a su plano, sin localizar todavía |
+| 0x36 | u16 | 0 (salvo 18 registros) |
+
+Corpus de la tabla: 897164 registros de VW2016 en adelante.
 
 Tipos vistos y confirmados por su contenido: 2 línea, 3 rectángulo, 5 polígono,
 6 arco, 11 grupo, 16 definición de símbolo, 21 polilínea, 24 extrusión, 31 capa,
@@ -523,7 +537,11 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 1. ~~Compresión del cuerpo~~ (Snappy, resuelto).
 2. ~~Cabecera inicial~~ (resuelto salvo 0x58, 0x5C, 0x8C).
 3. ~~Delimitación de objetos~~ (registros con longitud, resuelto).
-4. Campos de la cabecera de registro entre 0x04 y 0x38. ~~UUID del objeto~~: 16 bytes
+4. Campos de la cabecera de registro entre 0x04 y 0x38: estructura descrita en la
+   sección 1.3 (ceros fijos, dirección de la lista de hijos en 0x10, tipo de registro
+   en el nibble bajo de 0x2F). Faltan 0x08, 0x18, 0x24, el nibble alto de 0x2F y el
+   0x32, que piden archivos con estados conocidos (objeto bloqueado, seleccionado,
+   oculto, en un plano de trabajo). ~~UUID del objeto~~: 16 bytes
    en 0x38, UUID v4 en orden de bytes guardado, único por archivo y estable entre
    guardados (52706 de 54219 objetos coinciden entre la copia VW2018 y la VW2022 de
    Ladybug). Es el `id` del modelo (308857/308857 objetos). No es el `IFC_UUID` del
@@ -561,6 +579,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-30 | 76 públicos (897164 registros) | Cabecera de registro: 0x04/0x0C/0x22/0x30 siempre cero, 0x10 = dirección de la lista de hijos (presente en el 99,7 % de los registros con hijos), nibble bajo de 0x2F = objeto gráfico (1) o registro de datos (2), 0x32 marcado en los objetos de la capa de corte de Payne. |
 | 2026-11-30 | marionette (VW2019), Payne | VW2019 (0x9d4) usa la disposición de VW2018 (umbral nuevo: 0x9e0). Vista 3D de la capa en 0x15C/0x168; la caja de los objetos 2D es la de esa vista. Rectángulos 88 → 94 %, polígonos 93 → 99 %, arcos 98,3 → 99,7 %, textos, loci y polilíneas 100 %. |
 | 2026-11-30 | bedlam (floor-plan, fringe, v2), 76 públicos | Pisos (`STRY`): nombre, sufijo y elevación; capa → piso por el `u32` en 0xF4 (38/38 capas en o sobre su piso). Componentes de losas (149/149 suman el espesor) y techos. |
 | 2026-11-30 | 9 archivos nuevos de GitHub (76 en total; uno de VW2027) | Elevación de capa en VW2025 (0x20E y 0x216, X − 0x12 y X − 0xA). Con el corpus nuevo: 5509/5509 cuerpos XT, 9393/9393 plug-ins, 121/121 aberturas; los muros sin estilo de VW2025 no tienen lista de componentes. |

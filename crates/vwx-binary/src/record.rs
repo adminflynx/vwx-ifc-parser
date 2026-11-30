@@ -6,12 +6,18 @@
 //! | Offset | Type | Meaning |
 //! |--------|------|---------|
 //! | 0x00   | u32  | Record length in bytes, including this field |
-//! | 0x08   | u32  | 0x05792CA4 in most records (meaning unknown) |
+//! | 0x04   | u32  | Always 0 |
+//! | 0x08   | u32  | 0x05792CA4 in 72 % of records, else 0 (meaning unknown) |
+//! | 0x0C   | u32  | Always 0 |
+//! | 0x10   | u64  | Saved address, non-zero when the record owns a child list (99.7 %) |
 //! | 0x19   | u8   | Object type, same numbering as VectorScript `GetTypeN` (3 rectangle, 31 layer, 47 record format, 48 record, 94 class...) |
-//! | 0x1A   | u8   | Index within the type for some types (classes, record formats) |
+//! | 0x1A   | u32  | Name-table index (index within the type for classes, record formats) |
 //! | 0x1F   | u8   | Flags (0x40, 0x41, 0x48, 0xC0 seen) |
 //! | 0x20   | u16  | Class index (name table) on drawable objects |
 //! | 0x26   | u64  | Reference to the container list (saved memory address) |
+//! | 0x2F   | u8   | Low nibble 1 on graphic objects, layers and classes, 2 on data records |
+//!
+//! See docs/FORMAT.md section 1.3 for the remaining bytes up to 0x38.
 //!
 //! Type 76 records carry a FourCC tag at 0x50 (plug-in / auxiliary user data,
 //! e.g. `TDMD`, `NCLS`). Records with type 0 and length 0x58 look like list
