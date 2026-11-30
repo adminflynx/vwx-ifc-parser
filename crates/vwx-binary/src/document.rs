@@ -237,6 +237,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
         record_formats: Vec::new(),
         symbol_definitions: Vec::new(),
         materials: Vec::new(),
+        styles: Vec::new(),
         objects: Vec::new(),
     };
 
@@ -596,6 +597,9 @@ pub fn wall_components(r: &RawRecord<'_>, names: &NameTable) -> Option<Vec<vwx_m
 /// (a type 69 child), else for walls the one of the wall style named by the
 /// u32 at 0xF7 (VW2021+ layout).
 ///
+/// Named wall (127), slab (107) and roof (102) styles also go to
+/// `Document::styles`; how a slab or roof names its style is not known yet.
+///
 /// Slabs (71) and roofs (83, 87) keep the same list layout, offsets measured
 /// from the slab's middle plane. Lists of unstyled slabs hold one unnamed
 /// component as thick as the slab; a few default lists hold a 2-unit
@@ -606,6 +610,8 @@ fn attach_components(doc: &mut Document, recs: &[RawRecord<'_>], parent: &[Optio
     const ROOF: u8 = 83;
     const ROOF_ELEMENT: u8 = 87;
     const WALL_STYLE: u8 = 127;
+    const SLAB_STYLE: u8 = 107;
+    const ROOF_STYLE: u8 = 102;
     let mut own: BTreeMap<usize, Vec<vwx_model::WallComponent>> = BTreeMap::new();
     let mut styles: BTreeMap<u32, Vec<vwx_model::WallComponent>> = BTreeMap::new();
     for (i, r) in recs.iter().enumerate().filter(|(_, r)| r.type_code == COMPONENTS) {
@@ -621,8 +627,19 @@ fn attach_components(doc: &mut Document, recs: &[RawRecord<'_>], parent: &[Optio
                     own.insert(p, list);
                 }
             }
-            WALL_STYLE => {
-                styles.insert(name_index(&recs[p]), list);
+            WALL_STYLE | SLAB_STYLE | ROOF_STYLE => {
+                let kind = match recs[p].type_code {
+                    WALL_STYLE => vwx_model::StyleKind::Wall,
+                    SLAB_STYLE => vwx_model::StyleKind::Slab,
+                    _ => vwx_model::StyleKind::Roof,
+                };
+                // The unnamed styles are the document defaults.
+                if let Some(name) = names.get(name_index(&recs[p])) {
+                    doc.styles.push(vwx_model::Style { name: name.to_string(), kind, components: list.clone() });
+                }
+                if kind == vwx_model::StyleKind::Wall {
+                    styles.insert(name_index(&recs[p]), list);
+                }
             }
             _ => {}
         }

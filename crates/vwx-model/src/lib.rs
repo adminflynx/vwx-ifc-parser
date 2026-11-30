@@ -42,6 +42,11 @@ pub struct Document {
     pub symbol_definitions: Vec<SymbolDefinition>,
     #[serde(default)]
     pub materials: Vec<Material>,
+    /// Named wall, slab and roof styles with their layers
+    /// (`IfcWallType` / `IfcSlabType` / `IfcRoofType` with an
+    /// `IfcMaterialLayerSet`).
+    #[serde(default)]
+    pub styles: Vec<Style>,
     #[serde(default)]
     pub objects: Vec<Object>,
 }
@@ -89,6 +94,24 @@ pub struct Georeference {
     /// Coordinate system as OGC WKT (`IfcProjectedCRS`).
     #[serde(default)]
     pub wkt: Option<String>,
+}
+
+/// Kind of object a [`Style`] applies to.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StyleKind {
+    Wall,
+    Slab,
+    Roof,
+}
+
+/// A named object style and its component layers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Style {
+    pub name: String,
+    pub kind: StyleKind,
+    #[serde(default)]
+    pub components: Vec<WallComponent>,
 }
 
 /// A building story (maps to `IfcBuildingStorey`).

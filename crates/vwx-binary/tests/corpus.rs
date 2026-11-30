@@ -589,3 +589,22 @@ fn layer_and_class_visibility_is_read() {
     assert_eq!(with_visible, files);
     assert_eq!(none_visible, none_total);
 }
+
+#[test]
+fn styles_are_listed_with_their_layers() {
+    use std::collections::BTreeMap;
+    let mut by_kind: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(c) = vwx_binary::Container::parse(&bytes) else { continue };
+        let Ok(doc) = vwx_binary::document::build(&c, None) else { continue };
+        for s in &doc.styles {
+            let e = by_kind.entry(format!("{:?}", s.kind)).or_default();
+            e.0 += 1;
+            let tiles = s.components.windows(2).all(|w| w[0].inner == w[1].outer);
+            e.1 += usize::from(!s.components.is_empty() && tiles);
+        }
+    }
+    eprintln!("styles (kind: total, with tiling layers): {by_kind:?}");
+    assert!(by_kind.values().all(|&(n, ok)| ok == n), "{by_kind:?}");
+}

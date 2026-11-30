@@ -412,8 +412,20 @@ muro (sección 1.8), medida desde el plano medio. En el corpus todas las losas s
 estilo traen un solo componente sin nombre tan grueso como la losa (149/149); 6
 listas de estilo por defecto traen un marcador de 2 unidades (0 a −2) y se
 descartan porque no suman el espesor. Los techos (83) usan la misma lista (1 en el
-corpus). Los estilos de losa (107) y de techo (102) del corpus son solo los
-predeterminados, sin nombre: falta saber cómo una losa nombra su estilo.
+corpus).
+**Estilos de losa (107) y de techo (102):** cada archivo trae uno de cada tipo sin
+nombre (el predeterminado, hijo de la raíz). El archivo de Marionette (VW2019) trae
+además cuatro estilos de losa con nombre en una lista de recursos (92), con su lista
+69 propia: "土間コンクリート-1" tiene dos capas (hormigón de 150, función 1 portante, y
+poliestireno extruido de 50, función 2 aislante), "スラブスタイル-2" dos capas de 150 y
+200. Los estilos con nombre (muro, losa y techo) salen en `Document::styles`. Una losa
+no guarda el índice de nombre de su estilo como `u32` ni `u16` en su registro ni en sus
+hijos (las losas de ese archivo las crea Marionette y no traen lista propia), así que
+la referencia losa → estilo sigue sin localizar.
+**Techos (83):** el único del corpus (SkatePark2) cuelga de la capa y tiene como hijos
+un borde (82), su lista 69 y cuatro caras de techo (71) que se leen como losas
+inclinadas (perfil, espesor 180, matriz y malla); cada cara tiene a su vez otra 71 hija
+con la misma extrusión y sin malla, que el escritor IFC no debe exportar dos veces.
 
 ### 1.11 Polígonos 3D (25), mallas (40) y caras de malla (41)
 
@@ -609,14 +621,15 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
     X − 0x10, pero sigue faltando un archivo de esas versiones con capas elevadas
     (sección 1.8b).
     ~~Capas de hoja~~ (resuelto, X + 0x2E).
-14. Referencia de una losa o un techo a su estilo (107, 102) y capas con nombre de
-    losas y techos: el corpus no trae estilos con nombre (sección 1.10).
+14. Referencia de una losa o un techo a su estilo (107, 102): hay estilos de losa con
+    nombre y capas en un archivo, pero no se encontró el enlace (sección 1.10).
 15. Plano de los objetos 2D de la capa de corte de Payne (sección 1.7).
 
 ## 4. Bitácora
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-30 | marionette, SkatePark2 | Estilos con nombre y sus capas en `Document::styles`: 6 de losa y 30 de muro en el corpus. Techo 83: caras 71 hijas, cada una con una 71 duplicada. Referencia losa → estilo no encontrada. |
 | 2026-11-30 | 55 VW2018+ | Visibilidad de capas (0xD8 / 0xCC) y clases (0xB6 / 0xAE): 56 capas y 76 clases ocultas. |
 | 2026-11-30 | 55 VW2018+, WallTest, bedlam | Unidades de pantalla en el bloque de prefijo (0x118 / 0x10C): factor, nombre y marca, 55/55. Georreferencia (`GRef`): latitud, longitud, x, y proyectadas, WKT y EPSG (10 archivos). |
 | 2026-11-30 | 76 públicos (897164 registros) | Cabecera de registro: 0x04/0x0C/0x22/0x30 siempre cero, 0x10 = dirección de la lista de hijos (presente en el 99,7 % de los registros con hijos), nibble bajo de 0x2F = objeto gráfico (1) o registro de datos (2), 0x32 marcado en los objetos de la capa de corte de Payne. |
