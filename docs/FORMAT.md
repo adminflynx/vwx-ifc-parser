@@ -25,11 +25,6 @@ a 31 (2026). La lista de archivos usados está en `samples/private/public/MANIFE
 
 | Offset | Tipo | Contenido |
 |---|---|---|
-| 2026-11-30 | 9 archivos nuevos de GitHub (76 en total; uno de VW2027) | Elevación de capa en VW2025 (0x20E y 0x216, X − 0x12 y X − 0xA). Con el corpus nuevo: 5509/5509 cuerpos XT, 9393/9393 plug-ins, 121/121 aberturas; los muros sin estilo de VW2025 no tienen lista de componentes. |
-| 2026-11-29 | bedlam, WallTest | Función de las capas (`u16` antes de la clase). Vanos de símbolos y rebajes leídos del cuerpo del muro: todas las aberturas con tamaño y antepecho. |
-| 2026-11-29 | WallTest, Theater, bedlam | Componentes de muro (tipo 69, propio o del estilo 127): nombre, clase, material y bordes; 265/265 muros cubiertos por sus capas. |
-| 2026-11-29 | bedlam, WallTest, Theater | Ranuras de campos de registro (material, textura, símbolo, clase, relleno: `i32`; color `u16`; grosor `u8`): las puertas y ventanas VW2025+ ya tienen parámetros (8528/8528 plug-ins). Aberturas en muros: posición por el eje y vano bruto por área y perímetro, 81/81 coinciden con la malla del muro. |
-| 2026-11-29 | Theater (mikebru) | Nodos XT 163 y 184 = formas de hélice de superficie y curva (rosca de 20 vueltas, paso 1,27 mm): 4332/4332 cuerpos leídos. |
 | 0x00 | u32 | Revisión de formato = longitud del bloque de prefijo (0x858 VW13, 0x8a8 VW21, 0x9c0 VW23, 0x9d4 VW24, 0x9e0 VW26+) |
 | 0x04 | u32 | Siempre 0 |
 | 0x08 | u32 | Siempre 0x94 (offset del prefijo) |
@@ -281,6 +276,22 @@ en archivos de VW2022/2024 tomaba X (1000) como elevación.
 hojas ("1 Full Stage Conversion", "[Sheet Title]"); las capas de hoja también
 tienen la caja infinita. El número de hoja va antes del título al final del
 registro (cadena con su largo); el modelo solo guarda el título.
+**Piso de la capa:** `u32` en 0xF4 = índice en la tabla de nombres del piso (0 =
+sin piso). En los cuatro archivos con pisos (VW2025 y VW2026) todas las capas con
+valor distinto de cero nombran un piso: 38/38, 33 a la misma elevación del piso y 5
+más arriba, en un nivel del piso ("Rig" a 4400 sobre "FF" a 3550, "Structure -
+Control" a 3400 sobre "First Floor" a 2650). La elevación de la capa es absoluta.
+
+### 1.8c Pisos (aux 76 `STRY`)
+
+Registros auxiliares (tipo 76) con FourCC `STRY` (bytes `YRTS` en 0x50), hijos de
+una lista `STRL` que cuelga de la lista de formatos (57). Nombre: índice en 0x1A.
+En 0x64 un `u32` L con el largo de un bloque UTF-16LE que empieza en 0x68 con el BOM
+`ff fe` y guarda el sufijo del piso hasta un NUL. Luego `u32` 8 en 0x68 + L y la
+elevación `f64` en 0x6C + L. El resto es constante (`02 00 12 00 00 00 04 00 …`).
+Ejemplos: floor-plan y bedlam-fringe GF (sufijo 1, 0), StageLevel (2, 400), FF (3,
+3550); bedlam-v2 Floor Level (0, −400), Stage Level (1, 0), First Floor (2, 2650).
+El modelo los da ordenados de abajo arriba (`IfcBuildingStorey`).
 
 ### 1.9 Matrices y extrusiones (tipo 24)
 
@@ -326,6 +337,13 @@ bajo una capa a 3550, y las de planta baja de 100 en −100. El perfil es el pri
 hijo 2D, como en las extrusiones; el modelo da una `Extrusion` con una traslación z
 relativa a la capa. Cada losa trae además un grupo y un sólido CSG hijos (parece la
 representación 3D calculada). Corpus: 121/121, todas con su `IfcSlab` del Data Manager.
+**Componentes:** una lista 69 hija de la losa, con la misma disposición que las de
+muro (sección 1.8), medida desde el plano medio. En el corpus todas las losas sin
+estilo traen un solo componente sin nombre tan grueso como la losa (149/149); 6
+listas de estilo por defecto traen un marcador de 2 unidades (0 a −2) y se
+descartan porque no suman el espesor. Los techos (83) usan la misma lista (1 en el
+corpus). Los estilos de losa (107) y de techo (102) del corpus son solo los
+predeterminados, sin nombre: falta saber cómo una losa nombra su estilo.
 
 ### 1.11 Polígonos 3D (25), mallas (40) y caras de malla (41)
 
@@ -517,11 +535,19 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
     X − 0x10, pero sigue faltando un archivo de esas versiones con capas elevadas
     (sección 1.8b).
     ~~Capas de hoja~~ (resuelto, X + 0x2E).
+14. Referencia de una losa o un techo a su estilo (107, 102) y capas con nombre de
+    losas y techos: el corpus no trae estilos con nombre (sección 1.10).
 
 ## 4. Bitácora
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-30 | bedlam (floor-plan, fringe, v2), 76 públicos | Pisos (`STRY`): nombre, sufijo y elevación; capa → piso por el `u32` en 0xF4 (38/38 capas en o sobre su piso). Componentes de losas (149/149 suman el espesor) y techos. |
+| 2026-11-30 | 9 archivos nuevos de GitHub (76 en total; uno de VW2027) | Elevación de capa en VW2025 (0x20E y 0x216, X − 0x12 y X − 0xA). Con el corpus nuevo: 5509/5509 cuerpos XT, 9393/9393 plug-ins, 121/121 aberturas; los muros sin estilo de VW2025 no tienen lista de componentes. |
+| 2026-11-29 | bedlam, WallTest | Función de las capas (`u16` antes de la clase). Vanos de símbolos y rebajes leídos del cuerpo del muro: todas las aberturas con tamaño y antepecho. |
+| 2026-11-29 | WallTest, Theater, bedlam | Componentes de muro (tipo 69, propio o del estilo 127): nombre, clase, material y bordes; 265/265 muros cubiertos por sus capas. |
+| 2026-11-29 | bedlam, WallTest, Theater | Ranuras de campos de registro (material, textura, símbolo, clase, relleno: `i32`; color `u16`; grosor `u8`): las puertas y ventanas VW2025+ ya tienen parámetros (8528/8528 plug-ins). Aberturas en muros: posición por el eje y vano bruto por área y perímetro, 81/81 coinciden con la malla del muro. |
+| 2026-11-29 | Theater (mikebru) | Nodos XT 163 y 184 = formas de hélice de superficie y curva (rosca de 20 vueltas, paso 1,27 mm): 4332/4332 cuerpos leídos. |
 | 2026-11-29 | Theater, 67 públicos | Muros curvos (89): eje `Arc` y sector de corona, validados por radio. Parasolid: desfase (60) decodificado y evaluado, barridos (67) como B-superficie de grado (p, 1): 98,7 % de sus triángulos sobre la superficie; 2203/2272 cuerpos cerrados. |
 | 2026-11-29 | 67 públicos de GitHub | Capas de hoja (X + 0x2E = 2, 16 capas). B-superficies evaluadas (v varía más rápido); refinamiento de mallas sobre la superficie y toros en ambos sentidos: 96,8 % de triángulos de B-superficie sobre ella (antes 50 %); 2215 cuerpos cerrados. |
 | 2026-11-29 | 67 públicos de GitHub | Parasolid XT leído (4322/4332) y triangulado: mallas cerradas en 2182/2259 sólidos, 972/1000 CSG con malla. Unidades XT × 10000 = mm. Muros: los puntos son el eje central. |

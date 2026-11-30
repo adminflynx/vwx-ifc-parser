@@ -487,3 +487,44 @@ fn wall_components_tile_the_wall() {
     eprintln!("walls whose components tile them: {ok}/{n} ({layered} with several layers)");
     assert!(n == 0 || ok * 100 >= n * 95, "{ok}/{n}");
 }
+
+#[test]
+fn layers_name_an_existing_story_below_them() {
+    let (mut n, mut ok, mut at, mut stories) = (0, 0, 0, 0);
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(c) = vwx_binary::Container::parse(&bytes) else { continue };
+        let Ok(doc) = vwx_binary::document::build(&c, None) else { continue };
+        stories += doc.stories.len();
+        for l in &doc.layers {
+            let Some(s) = &l.story else { continue };
+            n += 1;
+            // A layer sits on its story or on one of the story's levels above it.
+            let Some(st) = doc.stories.iter().find(|st| &st.name == s) else { continue };
+            ok += usize::from(l.elevation >= st.elevation);
+            at += usize::from(l.elevation == st.elevation);
+        }
+    }
+    eprintln!("stories: {stories}, layers on or above their story: {ok}/{n} ({at} exactly on it)");
+    assert!(n == 0 || ok == n, "{ok}/{n}");
+}
+
+#[test]
+fn slab_components_add_up_to_the_slab() {
+    use vwx_model::Geometry;
+    let (mut n, mut ok) = (0, 0);
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(c) = vwx_binary::Container::parse(&bytes) else { continue };
+        let Ok(doc) = vwx_binary::document::build(&c, None) else { continue };
+        for o in doc.objects.iter().filter(|o| o.type_code == 71) {
+            let (Some(first), Some(last)) = (o.components.first(), o.components.last()) else { continue };
+            let Some(Geometry::Extrusion { depth, .. }) = o.geometry.iter().find(|g| matches!(g, Geometry::Extrusion { .. })) else { continue };
+            n += 1;
+            let tiles = o.components.windows(2).all(|w| w[0].inner == w[1].outer);
+            ok += usize::from(tiles && (first.outer - last.inner - depth).abs() < 0.01);
+        }
+    }
+    eprintln!("slabs whose components add up to their thickness: {ok}/{n}");
+    assert!(n == 0 || ok == n, "{ok}/{n}");
+}

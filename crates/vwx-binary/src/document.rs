@@ -11,7 +11,7 @@ use crate::record::{records, RawRecord, RecordError};
 use crate::recordfmt::{pset_properties, Format};
 use std::collections::BTreeMap;
 use vwx_model::{
-    Class, Document, Geometry, IfcData, SymbolDefinition, Layer, LayerKind, Object, ObjectType, PropertySet, Record, RecordFormat, SourceInfo, Value,
+    Class, Document, Geometry, IfcData, Story, SymbolDefinition, Layer, LayerKind, Object, ObjectType, PropertySet, Record, RecordFormat, SourceInfo, Value,
     SCHEMA_VERSION,
 };
 
@@ -265,7 +265,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                 doc.layers.push(Layer {
                     name,
                     kind,
-                    story: None,
+                    story: layer_story(r, &names),
                     elevation,
                     wall_height,
                     scale,
@@ -358,7 +358,49 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
     build_booleans(&mut doc, &recs, &id_of, h.format_revision);
     attach_bodies(&mut doc, bodies);
     find_openings(&mut doc);
+    doc.stories = stories(&recs, &names);
     Ok(doc)
+}
+
+/// Aux record (type 76) FourCC of a building story, stored reversed.
+const STORY_FOURCC: &[u8; 4] = b"YRTS";
+
+/// Building stories: aux records `STRY`, children of an `STRL` list.
+///
+/// The story name is the name-table entry at 0x1A. At 0x64 comes a u32 byte
+/// length `L` of a UTF-16LE block starting with the BOM `ff fe` at 0x68 that
+/// holds the level suffix (NUL-terminated). Then u32 8 at 0x68 + L and the
+/// story elevation, f64 at 0x6C + L. Sorted bottom to top.
+pub fn stories(recs: &[RawRecord<'_>], names: &NameTable) -> Vec<Story> {
+    let mut out: Vec<Story> = recs.iter().filter_map(|r| story(r, names)).collect();
+    out.sort_by(|a, b| a.elevation.total_cmp(&b.elevation));
+    out
+}
+
+fn story(r: &RawRecord<'_>, names: &NameTable) -> Option<Story> {
+    if r.type_code != 76 || r.data.get(0x50..0x54) != Some(&STORY_FOURCC[..]) {
+        return None;
+    }
+    let (elevation, suffix) = story_level(r.data)?;
+    Some(Story { name: names.get(name_index(r))?.to_string(), elevation, suffix })
+}
+
+/// Elevation and level suffix of a `STRY` record.
+fn story_level(d: &[u8]) -> Option<(f64, Option<String>)> {
+    let l = u32::from_le_bytes(d.get(0x64..0x68)?.try_into().unwrap()) as usize;
+    let text = d.get(0x68..0x68 + l)?;
+    let units: Vec<u16> = crate::utf16le_units(text.strip_prefix(&[0xff, 0xfe][..]).unwrap_or(text));
+    let suffix = String::from_utf16_lossy(&units.into_iter().take_while(|&u| u != 0).collect::<Vec<_>>());
+    let elevation = f64::from_le_bytes(d.get(0x6C + l..0x74 + l)?.try_into().unwrap());
+    elevation.is_finite().then_some((elevation, (!suffix.is_empty()).then_some(suffix)))
+}
+
+/// Story of a layer: the story's name-table index, u32 at 0xF4 of the layer
+/// record (0 when the layer has no story). Only an index that names a story
+/// record counts, so files without stories get none.
+fn layer_story(r: &RawRecord<'_>, names: &NameTable) -> Option<String> {
+    let k = u32::from_le_bytes(r.data.get(0xF4..0xF8)?.try_into().unwrap());
+    (k != 0).then(|| names.get(k)).flatten().map(str::to_string)
 }
 
 /// Doors, windows and symbols whose parent is a wall become openings in it.
@@ -513,11 +555,19 @@ pub fn wall_components(r: &RawRecord<'_>, names: &NameTable) -> Option<Vec<vwx_m
     None
 }
 
-/// Gives walls their components: their own component list, else the one of
-/// the wall style named by the u32 at 0xF7 (VW2019+ layout).
+/// Gives walls, slabs and roofs their components: their own component list
+/// (a type 69 child), else for walls the one of the wall style named by the
+/// u32 at 0xF7 (VW2019+ layout).
+///
+/// Slabs (71) and roofs (83, 87) keep the same list layout, offsets measured
+/// from the slab's middle plane. Lists of unstyled slabs hold one unnamed
+/// component as thick as the slab; a few default lists hold a 2-unit
+/// placeholder instead, so a slab list must add up to the slab thickness.
 fn attach_components(doc: &mut Document, recs: &[RawRecord<'_>], parent: &[Option<usize>], object_of: &[Option<usize>], names: &NameTable, rev: u32) {
-    use crate::geometry::{ROUND_WALL, WALL};
+    use crate::geometry::{ROUND_WALL, SLAB, WALL};
     const COMPONENTS: u8 = 69;
+    const ROOF: u8 = 83;
+    const ROOF_ELEMENT: u8 = 87;
     const WALL_STYLE: u8 = 127;
     let mut own: BTreeMap<usize, Vec<vwx_model::WallComponent>> = BTreeMap::new();
     let mut styles: BTreeMap<u32, Vec<vwx_model::WallComponent>> = BTreeMap::new();
@@ -525,8 +575,14 @@ fn attach_components(doc: &mut Document, recs: &[RawRecord<'_>], parent: &[Optio
         let Some(p) = parent[i] else { continue };
         let Some(list) = wall_components(r, names) else { continue };
         match recs[p].type_code {
-            WALL | ROUND_WALL => {
+            WALL | ROUND_WALL | ROOF | ROOF_ELEMENT => {
                 own.insert(p, list);
+            }
+            SLAB => {
+                let total = list[0].outer - list[list.len() - 1].inner;
+                if crate::geometry::extrusion_depth(&recs[p], rev).is_none_or(|(t, _)| (t - total).abs() < 0.01) {
+                    own.insert(p, list);
+                }
             }
             WALL_STYLE => {
                 styles.insert(name_index(&recs[p]), list);
@@ -534,9 +590,13 @@ fn attach_components(doc: &mut Document, recs: &[RawRecord<'_>], parent: &[Optio
             _ => {}
         }
     }
-    for (i, r) in recs.iter().enumerate().filter(|(_, r)| r.type_code == WALL || r.type_code == ROUND_WALL) {
+    for (i, r) in recs.iter().enumerate() {
+        let is_wall = r.type_code == WALL || r.type_code == ROUND_WALL;
+        if !is_wall && !own.contains_key(&i) {
+            continue;
+        }
         let Some(oi) = object_of[i] else { continue };
-        let style = (rev >= crate::geometry::REVISION_2019)
+        let style = (is_wall && rev >= crate::geometry::REVISION_2019)
             .then(|| r.data.get(0xF7..0xFB).map(|b| u32::from_le_bytes(b.try_into().unwrap())))
             .flatten()
             .and_then(|k| styles.get(&k));
@@ -814,6 +874,21 @@ fn is_model_object(t: ObjectType) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn story_has_a_suffix_and_an_elevation() {
+        let mut d = vec![0u8; 0x90];
+        d[0x50..0x54].copy_from_slice(STORY_FOURCC);
+        // L = 6: BOM, "3", NUL.
+        d[0x64] = 6;
+        d[0x68..0x6E].copy_from_slice(&[0xff, 0xfe, b'3', 0, 0, 0]);
+        d[0x6E] = 8;
+        d[0x72..0x7A].copy_from_slice(&3550.0f64.to_le_bytes());
+        assert_eq!(story_level(&d), Some((3550.0, Some("3".to_string()))));
+        // An empty suffix is no suffix.
+        d[0x6A] = 0;
+        assert_eq!(story_level(&d), Some((3550.0, None)));
+    }
 
     #[test]
     fn layer_block_depends_on_the_saving_version() {

@@ -232,7 +232,9 @@ pub struct Object {
     #[serde(default)]
     pub opening: Option<Opening>,
     /// Layers of a wall, from the first (left of the axis, usually the
-    /// exterior) to the last (`IfcMaterialLayerSet`).
+    /// exterior) to the last, or of a slab or roof, from the top down
+    /// (`IfcMaterialLayerSet`). Slab and roof offsets are measured from the
+    /// middle plane.
     #[serde(default)]
     pub components: Vec<WallComponent>,
 }
