@@ -18,6 +18,7 @@ pub mod parasolid;
 pub mod record;
 pub mod recordfmt;
 pub mod scan;
+pub mod settings;
 pub mod xtmesh;
 
 /// Little-endian UTF-16 code units of `bytes` (a trailing odd byte is ignored).

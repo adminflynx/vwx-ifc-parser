@@ -528,3 +528,34 @@ fn slab_components_add_up_to_the_slab() {
     eprintln!("slabs whose components add up to their thickness: {ok}/{n}");
     assert!(n == 0 || ok == n, "{ok}/{n}");
 }
+
+#[test]
+fn display_units_and_georeference_are_read() {
+    let (mut n, mut units, mut georef, mut epsg) = (0, 0, 0, 0);
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(c) = vwx_binary::Container::parse(&bytes) else { continue };
+        if c.header.format_revision < 0x9c0 {
+            continue;
+        }
+        let Ok(doc) = vwx_binary::document::build(&c, None) else { continue };
+        n += 1;
+        let s = &doc.source;
+        eprintln!("{:?} {:?} {:?} {:?}", s.display_unit, s.display_unit_name, s.units_per_inch, s.georeference.as_ref().map(|g| (g.epsg, g.latitude, g.longitude, g.origin_x, g.origin_y, g.crs_name.clone())));
+        let known = match s.display_unit.as_deref() {
+            Some("mm") => s.units_per_inch == Some(25.4),
+            Some("cm") => s.units_per_inch == Some(2.54),
+            Some("m") => s.units_per_inch == Some(0.0254),
+            Some("\"") | Some("'") => s.units_per_inch == Some(1.0),
+            _ => false,
+        };
+        units += usize::from(known);
+        if let Some(g) = &s.georeference {
+            georef += 1;
+            epsg += usize::from(g.epsg.is_some() && g.wkt.as_deref().is_some_and(|w| w.ends_with(']')));
+        }
+    }
+    eprintln!("VW2018+ files: {n}, display unit read and consistent: {units}, georeferenced: {georef} ({epsg} with EPSG and full WKT)");
+    assert!(n == 0 || units == n, "{units}/{n}");
+    assert_eq!(georef, epsg);
+}

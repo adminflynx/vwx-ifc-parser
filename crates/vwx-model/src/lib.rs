@@ -52,8 +52,16 @@ pub struct SourceInfo {
     pub file_name: Option<String>,
     /// Application version string, e.g. "2025 SP2".
     pub vectorworks_version: Option<String>,
-    /// Name of the document unit shown to the user, e.g. "mm" or "m".
+    /// Unit mark of the document's display unit, e.g. "mm", "m" or `"`.
+    /// Coordinates are always millimetres whatever the display unit.
     pub display_unit: Option<String>,
+    /// Name of the display unit as Vectorworks shows it, e.g. "Millimeters"
+    /// or "Feet & Inches" (localised in some files).
+    #[serde(default)]
+    pub display_unit_name: Option<String>,
+    /// Display units per inch: 25.4 mm, 2.54 cm, 0.0254 m, 1 inch or feet.
+    #[serde(default)]
+    pub units_per_inch: Option<f64>,
     /// Tool and version that produced this document, e.g. "vwx-binary 0.1.0".
     pub producer: Option<String>,
     /// Geo-referencing, when the document has it.
@@ -62,11 +70,25 @@ pub struct SourceInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Georeference {
+    /// EPSG code of the projected (or geographic) coordinate system.
     pub epsg: Option<u32>,
+    /// Projected coordinates (CRS units, usually metres) of the geographic
+    /// location below, the document's reference point.
     pub origin_x: f64,
     pub origin_y: f64,
     pub origin_z: f64,
     pub true_north_deg: f64,
+    /// Geographic location of the reference point, in degrees.
+    #[serde(default)]
+    pub latitude: Option<f64>,
+    #[serde(default)]
+    pub longitude: Option<f64>,
+    /// Name of the coordinate system as Vectorworks lists it, when stored.
+    #[serde(default)]
+    pub crs_name: Option<String>,
+    /// Coordinate system as OGC WKT (`IfcProjectedCRS`).
+    #[serde(default)]
+    pub wkt: Option<String>,
 }
 
 /// A building story (maps to `IfcBuildingStorey`).

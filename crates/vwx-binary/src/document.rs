@@ -197,15 +197,18 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
     let recs = records(&container.body)?;
     let names = NameTable::from_records(&recs);
     let h = &container.header;
+    let units = crate::settings::units(&container.prefix, h.format_revision);
 
     let mut doc = Document {
         schema_version: SCHEMA_VERSION,
         source: SourceInfo {
             file_name,
             vectorworks_version: Some(format!("{}.{}.{}", h.app_version.0, h.app_version.1, h.app_version.2)),
-            display_unit: None,
+            display_unit: units.as_ref().map(|u| u.mark.clone()),
+            display_unit_name: units.as_ref().map(|u| u.name.clone()),
+            units_per_inch: units.as_ref().map(|u| u.per_inch),
             producer: Some(concat!("vwx-binary ", env!("CARGO_PKG_VERSION")).to_string()),
-            georeference: None,
+            georeference: crate::settings::georeference(&recs),
         },
         stories: Vec::new(),
         layers: Vec::new(),

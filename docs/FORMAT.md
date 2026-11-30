@@ -42,6 +42,37 @@ a 31 (2026). La lista de archivos usados está en `samples/private/public/MANIFE
 
 Nota de privacidad: el código de licencia identifica la instalación que guardó el archivo.
 
+### 1.2b Unidades (bloque de prefijo)
+
+El bloque de prefijo (desde 0x94 del archivo) guarda las unidades de pantalla en
+`B` = 0x118 desde la revisión 0x9e0 y en 0x10C antes (VW2018 y VW2019):
+
+| Desde B | Contenido |
+|---|---|
+| +0x00 | `f64` unidades por pulgada: 25,4 mm, 2,54 cm, 0,0254 m, 1 pies y pulgadas |
+| +0x08 | `f64` factor de área (0,0254² para m², 1/144 para pies²) |
+| +0x10 | `f64` factor de volumen (0,0254³, 1/1728) |
+| +0x18 | `u16` 2 en pies y pulgadas, si no 0 |
+| +0x1A | nombre de la unidad, UTF-16LE hasta NUL, 42 bytes ("Millimeters", "Feet & Inches", "ミリメートル") |
+| +0x44 | marca de la unidad, UTF-16LE hasta NUL ("mm", "cm", "m", `"`) |
+
+Corpus: 55/55 archivos VW2018+ con marca y factor coherentes (27 mm, 21 pies y
+pulgadas, 3 cm, 4 m). Las coordenadas del cuerpo siguen siempre en mm.
+
+### 1.2c Georreferencia (aux 76 `GRef`)
+
+Registro auxiliar con FourCC `GRef` (bytes `feRG`). En 0x60 un `u32` con la longitud
+de un grupo de valores; cada valor es `u32` longitud + bytes (texto UTF-16LE con BOM,
+números `f64`): bandera, **latitud**, **longitud** y elevación del punto de referencia,
+tres banderas, y las **coordenadas proyectadas x, y, z** de ese punto (VW2026 añade a
+veces un número más). Comprobado en WallTest: (−33,85806, 151,21485) da
+(334861,36, 6252148,30) en GDA2020 / MGA zona 56, que es la proyección de ese punto.
+Después vienen otras entradas, el nombre del sistema en algunos archivos ("British
+National Grid/OSGB 1936") y el **WKT** del sistema (texto de varias líneas); el EPSG es
+el último `AUTHORITY["EPSG", …]` del WKT (7856, 27700). Los archivos de bedlam tienen
+el sistema elegido pero el punto en Greenwich y x, y en 0, es decir sin ubicar. Falta:
+el ángulo al norte verdadero, que no aparece en estos 10 archivos.
+
 ### 1.3 Registros del cuerpo
 
 El cuerpo descomprimido es una secuencia plana de registros que lo cubre exactamente
@@ -579,6 +610,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-30 | 55 VW2018+, WallTest, bedlam | Unidades de pantalla en el bloque de prefijo (0x118 / 0x10C): factor, nombre y marca, 55/55. Georreferencia (`GRef`): latitud, longitud, x, y proyectadas, WKT y EPSG (10 archivos). |
 | 2026-11-30 | 76 públicos (897164 registros) | Cabecera de registro: 0x04/0x0C/0x22/0x30 siempre cero, 0x10 = dirección de la lista de hijos (presente en el 99,7 % de los registros con hijos), nibble bajo de 0x2F = objeto gráfico (1) o registro de datos (2), 0x32 marcado en los objetos de la capa de corte de Payne. |
 | 2026-11-30 | marionette (VW2019), Payne | VW2019 (0x9d4) usa la disposición de VW2018 (umbral nuevo: 0x9e0). Vista 3D de la capa en 0x15C/0x168; la caja de los objetos 2D es la de esa vista. Rectángulos 88 → 94 %, polígonos 93 → 99 %, arcos 98,3 → 99,7 %, textos, loci y polilíneas 100 %. |
 | 2026-11-30 | bedlam (floor-plan, fringe, v2), 76 públicos | Pisos (`STRY`): nombre, sufijo y elevación; capa → piso por el `u32` en 0xF4 (38/38 capas en o sobre su piso). Componentes de losas (149/149 suman el espesor) y techos. |
