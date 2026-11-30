@@ -559,3 +559,33 @@ fn display_units_and_georeference_are_read() {
     assert!(n == 0 || units == n, "{units}/{n}");
     assert_eq!(georef, epsg);
 }
+
+#[test]
+fn layer_and_class_visibility_is_read() {
+    let (mut files, mut with_visible, mut hidden_layers, mut hidden_classes, mut none_visible, mut none_total) = (0, 0, 0, 0, 0, 0);
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(c) = vwx_binary::Container::parse(&bytes) else { continue };
+        if c.header.format_revision < 0x9c0 {
+            continue;
+        }
+        let Ok(doc) = vwx_binary::document::build(&c, None) else { continue };
+        let design: Vec<_> = doc.layers.iter().filter(|l| l.kind == vwx_model::LayerKind::Design).collect();
+        if design.is_empty() {
+            continue;
+        }
+        files += 1;
+        // The active layer is always visible: a design layer, or a sheet
+        // layer (the Ladybug sample hides all ten design layers).
+        with_visible += usize::from(doc.layers.iter().any(|l| l.visible));
+        hidden_layers += doc.layers.iter().filter(|l| !l.visible).count();
+        hidden_classes += doc.classes.iter().filter(|c| !c.visible).count();
+        for c in doc.classes.iter().filter(|c| c.name == "None") {
+            none_total += 1;
+            none_visible += usize::from(c.visible);
+        }
+    }
+    eprintln!("files {files}, with a visible layer {with_visible}; hidden layers {hidden_layers}, hidden classes {hidden_classes}; class None visible {none_visible}/{none_total}");
+    assert_eq!(with_visible, files);
+    assert_eq!(none_visible, none_total);
+}

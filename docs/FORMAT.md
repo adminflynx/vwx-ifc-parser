@@ -339,6 +339,13 @@ en archivos de VW2022/2024 tomaba X (1000) como elevación.
 hojas ("1 Full Stage Conversion", "[Sheet Title]"); las capas de hoja también
 tienen la caja infinita. El número de hoja va antes del título al final del
 registro (cadena con su largo); el modelo solo guarda el título.
+**Visibilidad de capas y clases:** `i16` como `GetLVis`/`GetCVis` de VectorScript
+(0 visible, −1 oculta, 2 gris), en 0xD8 de la capa (0xCC antes de la revisión 0x9e0)
+y en 0xB6 de la clase (0xAE antes). Ocultas en el corpus: 56 capas (escaneos,
+anotaciones, puntos de foco, todos los pasos menos dos de un tutorial de Marionette)
+y 76 clases ("Sketch-*", "NonPlot", "非出力" = no imprimir, "Seating-*"); gris, una
+clase. La clase "None" es visible en los 37 archivos que la nombran, y cada archivo
+tiene al menos una capa visible (en la muestra de Ladybug, solo la capa de hoja).
 **Piso de la capa:** `u32` en 0xF4 = índice en la tabla de nombres del piso (0 =
 sin piso). En los cuatro archivos con pisos (VW2025 y VW2026) todas las capas con
 valor distinto de cero nombran un piso: 38/38, 33 a la misma elevación del piso y 5
@@ -610,6 +617,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-30 | 55 VW2018+ | Visibilidad de capas (0xD8 / 0xCC) y clases (0xB6 / 0xAE): 56 capas y 76 clases ocultas. |
 | 2026-11-30 | 55 VW2018+, WallTest, bedlam | Unidades de pantalla en el bloque de prefijo (0x118 / 0x10C): factor, nombre y marca, 55/55. Georreferencia (`GRef`): latitud, longitud, x, y proyectadas, WKT y EPSG (10 archivos). |
 | 2026-11-30 | 76 públicos (897164 registros) | Cabecera de registro: 0x04/0x0C/0x22/0x30 siempre cero, 0x10 = dirección de la lista de hijos (presente en el 99,7 % de los registros con hijos), nibble bajo de 0x2F = objeto gráfico (1) o registro de datos (2), 0x32 marcado en los objetos de la capa de corte de Payne. |
 | 2026-11-30 | marionette (VW2019), Payne | VW2019 (0x9d4) usa la disposición de VW2018 (umbral nuevo: 0x9e0). Vista 3D de la capa en 0x15C/0x168; la caja de los objetos 2D es la de esa vista. Rectángulos 88 → 94 %, polígonos 93 → 99 %, arcos 98,3 → 99,7 %, textos, loci y polilíneas 100 %. |

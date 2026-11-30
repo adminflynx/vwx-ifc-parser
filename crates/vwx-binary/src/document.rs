@@ -98,6 +98,27 @@ fn layer_levels(r: &RawRecord<'_>) -> (f64, f64, Option<f64>, LayerKind) {
     (f(e).unwrap_or(0.0), f(w).filter(|v| *v >= 0.0).unwrap_or(0.0), scale, kind)
 }
 
+/// Visibility of a layer (31) or class (94), i16 as VectorScript's
+/// `GetLVis`/`GetCVis`: 0 visible, -1 hidden, 2 grayed. Layers keep it at
+/// 0xD8 (0xCC before revision 0x9e0), classes at 0xB6 (0xAE). Hidden in the
+/// corpus: "Sketch-*", "NonPlot", "非出力" (non-output) classes, scan and
+/// annotation layers, and all but two step layers of a tutorial file.
+fn visibility(r: &RawRecord<'_>, rev: u32) -> Option<i16> {
+    let new = rev >= crate::geometry::REVISION_2021;
+    let at = match r.type_code {
+        31 if new => 0xD8,
+        31 => 0xCC,
+        94 if new => 0xB6,
+        94 => 0xAE,
+        _ => return None,
+    };
+    if rev < 0x9c0 {
+        return None;
+    }
+    let v = i16::from_le_bytes(r.data.get(at..at + 2)?.try_into().unwrap());
+    matches!(v, 0 | -1 | 2).then_some(v)
+}
+
 /// Object UUID: 16 bytes at 0x38 of every object record, unique in a file
 /// and kept across saves (52706 of 54219 objects match between the VW2018
 /// and VW2022 saves of one document). Formatted in stored byte order, which
@@ -277,7 +298,8 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                     elevation,
                     wall_height,
                     scale,
-                    visible: true,
+                    visible: visibility(r, h.format_revision) != Some(-1),
+                    grayed: visibility(r, h.format_revision) == Some(2),
                 });
             }
             ObjectType::SymbolDefinition => {
@@ -289,7 +311,8 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
             }
             ObjectType::ClassDefinition => {
                 if let Some(name) = names.get(name_index(r)) {
-                    doc.classes.push(Class { name: name.to_string(), visible: true });
+                    let v = visibility(r, h.format_revision);
+                    doc.classes.push(Class { name: name.to_string(), visible: v != Some(-1), grayed: v == Some(2) });
                 }
             }
             ObjectType::RecordFormat => {

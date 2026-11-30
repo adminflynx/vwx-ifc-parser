@@ -124,16 +124,22 @@ pub struct Layer {
     /// Drawing scale denominator, e.g. 50.0 for 1:50.
     #[serde(default)]
     pub scale: Option<f64>,
+    /// False for hidden layers. Grayed layers are visible and `grayed`.
     #[serde(default = "default_true")]
     pub visible: bool,
+    #[serde(default)]
+    pub grayed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Class {
     /// Full class name; Vectorworks uses `-` as the hierarchy separator.
     pub name: String,
+    /// False for hidden classes. Grayed classes are visible and `grayed`.
     #[serde(default = "default_true")]
     pub visible: bool,
+    #[serde(default)]
+    pub grayed: bool,
 }
 
 impl Class {
