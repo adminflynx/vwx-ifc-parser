@@ -136,21 +136,21 @@ fn simple_2d_geometry_decodes() {
     }
     eprintln!("decoded geometry (type: decoded/total): {seen:?}");
     let ratio = |t: u16| seen.get(&t).map(|&(n, ok)| ok as f64 / n as f64);
-    // Lines always decode. Rectangles and polygons on a 3D working plane
-    // (2D/3D hybrid files) use another layout and are still skipped.
+    // Lines always decode. Rectangles and arcs on the section layer of a
+    // VW2018 2D/3D hybrid file sit on a vertical plane not found yet.
     assert!(ratio(2).is_none_or(|r| r > 0.99), "lines: {seen:?}");
-    assert!(ratio(5).is_none_or(|r| r > 0.8), "polygons: {seen:?}");
-    assert!(ratio(3).is_none_or(|r| r > 0.5), "rectangles: {seen:?}");
-    assert!(ratio(6).is_none_or(|r| r > 0.9), "arcs: {seen:?}");
-    assert!(ratio(21).is_none_or(|r| r > 0.95), "polylines: {seen:?}");
+    assert!(ratio(5).is_none_or(|r| r > 0.97), "polygons: {seen:?}");
+    assert!(ratio(3).is_none_or(|r| r > 0.9), "rectangles: {seen:?}");
+    assert!(ratio(6).is_none_or(|r| r > 0.99), "arcs: {seen:?}");
+    assert!(ratio(21).is_none_or(|r| r > 0.99), "polylines: {seen:?}");
     assert!(ratio(68).is_none_or(|r| r > 0.9), "walls: {seen:?}");
     assert!(ratio(89).is_none_or(|r| r > 0.9), "round walls: {seen:?}");
     assert!(ratio(24).is_none_or(|r| r > 0.75), "extrusions: {seen:?}");
     assert!(ratio(71).is_none_or(|r| r > 0.8), "slabs: {seen:?}");
     assert!(ratio(25).is_none_or(|r| r > 0.8), "3D polygons: {seen:?}");
     assert!(ratio(40).is_none_or(|r| r > 0.8), "meshes: {seen:?}");
-    assert!(ratio(9).is_none_or(|r| r > 0.95) && ratio(17).is_none_or(|r| r > 0.95), "loci: {seen:?}");
-    assert!(ratio(10).is_none_or(|r| r > 0.95), "texts: {seen:?}");
+    assert!(ratio(9).is_none_or(|r| r > 0.99) && ratio(17).is_none_or(|r| r > 0.99), "loci: {seen:?}");
+    assert!(ratio(10).is_none_or(|r| r > 0.99), "texts: {seen:?}");
     assert!(ratio(34).is_none_or(|r| r > 0.9), "sweeps: {seen:?}");
 }
 

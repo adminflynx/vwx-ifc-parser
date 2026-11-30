@@ -2,8 +2,8 @@
 //!
 //! After the attribute block (pen/fill, 16 bytes) and 8 more bytes, drawable
 //! records store their 2D extent and then the type-specific data. Offsets,
-//! with `G` = 0x68 for format revision 0x9d4 (Vectorworks 2019) and later and
-//! 0x60 for 2018 (0x9c0), also when a newer version exported to the 2018 format:
+//! with `G` = 0x68 for format revision 0x9e0 (Vectorworks 2021) and later and
+//! 0x60 before (VW2018 0x9c0, VW2019 0x9d4), also when a newer version exported to an older format:
 //!
 //! | Offset | Content |
 //! |--------|---------|
@@ -60,18 +60,22 @@ fn f64_at(d: &[u8], o: usize) -> Option<f64> {
     v.is_finite().then_some(v)
 }
 
-/// First file format revision with the VW2019 layout (header u32 at 0x00).
-/// Files exported to an older format keep the old layout even when a newer
-/// Vectorworks saved them, so the layout follows the revision, not the app.
-pub const REVISION_2019: u32 = 0x9d4;
+/// First file format revision with the newer record layout (header u32 at
+/// 0x00): 0x9e0, written by VW2021 and later. VW2019 (0x9d4) still uses the
+/// VW2018 layout: in the one VW2019 sample every line, rectangle, arc,
+/// polygon, polyline, text, locus and extrusion decodes with the VW2018
+/// offsets and none with the newer ones. Files exported to an older format
+/// keep the old layout even when a newer Vectorworks saved them, so the
+/// layout follows the revision, not the app.
+pub const REVISION_2021: u32 = 0x9e0;
 
-fn is_2019(format_revision: u32) -> bool {
-    format_revision >= REVISION_2019
+fn is_2021(format_revision: u32) -> bool {
+    format_revision >= REVISION_2021
 }
 
 /// Offset of the geometry block for a file with this format revision.
 pub fn geometry_offset(format_revision: u32) -> usize {
-    if is_2019(format_revision) {
+    if is_2021(format_revision) {
         0x68
     } else {
         0x60
@@ -175,18 +179,97 @@ fn oval_at(d: &[u8], b: Option<&[f64; 4]>, k: usize) -> Option<Geometry> {
 /// Arcs and circles: end point (k), start point (k+0x10), centre (k+0x20),
 /// start angle and sweep in degrees (k+0x30, k+0x38), counter-clockwise.
 /// Both points must lie on the circle and inside the bounding box.
-fn arc_at(d: &[u8], b: &[f64; 4], k: usize) -> Option<Geometry> {
+fn arc_at(d: &[u8], b: Option<&[f64; 4]>, k: usize) -> Option<Geometry> {
     let pt = |o: usize| Some([f64_at(d, k + o)?, f64_at(d, k + o + 8)?]);
     let (end, start, c) = (pt(0)?, pt(0x10)?, pt(0x20)?);
     let (start_deg, sweep_deg) = (f64_at(d, k + 0x30)?, f64_at(d, k + 0x38)?);
     let r = (start[0] - c[0]).hypot(start[1] - c[1]);
-    let tol = tolerance(b);
+    let tol = b.map_or(1e-6 * (1.0 + c[0].abs().max(c[1].abs()) + r), tolerance);
     let on_circle = ((end[0] - c[0]).hypot(end[1] - c[1]) - r).abs() <= tol;
     let a = start_deg.to_radians();
     let start_ok = (c[0] + r * a.cos() - start[0]).abs() <= tol && (c[1] + r * a.sin() - start[1]).abs() <= tol;
-    let fits = inside(b, start[0], start[1]) && inside(b, end[0], end[1]);
+    let fits = b.is_none_or(|b| inside(b, start[0], start[1]) && inside(b, end[0], end[1]));
     (r > 0.0 && on_circle && start_ok && fits && sweep_deg.abs() <= 360.0 + 1e-9)
         .then_some(Geometry::Arc { center: [c[0], c[1], 0.0], radius: r, start_deg, sweep_deg })
+}
+
+/// Rotation of the 3D view a layer was saved in: 9 f64 (row-major) at 0x15C
+/// of the layer record (0x168 from format revision 0x9e0). Identity for
+/// layers saved in plan (`None` is returned for those).
+pub fn layer_view(rec: &RawRecord<'_>, format_revision: u32) -> Option<[f64; 9]> {
+    let at = if is_2021(format_revision) { 0x168 } else { 0x15C };
+    let m: [f64; 9] = std::array::from_fn(|i| f64_at(rec.data, at + 8 * i).unwrap_or(f64::NAN));
+    let row = |i: usize| [m[3 * i], m[3 * i + 1], m[3 * i + 2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let orthonormal = (0..3).all(|i| (dot(row(i), row(i)) - 1.0).abs() < 1e-6) && dot(row(0), row(1)).abs() < 1e-6 && dot(row(0), row(2)).abs() < 1e-6;
+    let identity = (0..9).all(|i| (m[i] - if i % 4 == 0 { 1.0 } else { 0.0 }).abs() < 1e-12);
+    (orthonormal && !identity).then_some(m)
+}
+
+/// Rectangles, ovals, polygons and arcs on a layer saved in a 3D view.
+///
+/// Their geometry is in the layer plane as usual, but the stored bounding
+/// box is the box of the object seen in the layer's view: its points
+/// `(x, y, 0)` (the vertices of rectangles and polygons, the corners of the
+/// plan box of arcs) taken through the transposed view matrix (`view` from
+/// [`layer_view`]), whose first two coordinates span the stored box in plan
+/// order. A circle of radius 25.4 in an isometric view has a box of
+/// 71.84 × 41.48, the view of its 50.8 square. The outline is read without
+/// the box check and accepted when its view box matches.
+pub fn decode_in_view(rec: &RawRecord<'_>, format_revision: u32, view: &[f64; 9]) -> Option<Geometry> {
+    let g = geometry_offset(format_revision);
+    let b = bbox(rec, g)?;
+    let d = rec.data;
+    let k = if is_2021(format_revision) { g + 0x24 } else { g + 0x20 };
+    let stored = match rec.type_code {
+        RECTANGLE => rectangle_at(d, None, k)?,
+        OVAL => oval_at(d, None, k)?,
+        ARC => arc_at(d, None, if is_2021(format_revision) { g + 0x28 } else { g + 0x24 })?,
+        POLYGON => polygon_at(d, format_revision, None)?,
+        _ => return None,
+    };
+    let plan = to_plan(stored);
+    let pts: Vec<[f64; 2]> = match &plan {
+        Geometry::Polyline { points, .. } => points.iter().map(|p| [p[0], p[1]]).collect(),
+        Geometry::Arc { center, radius, start_deg, sweep_deg } => {
+            // Ends plus every quadrant point the arc passes.
+            let (a0, a1) = if *sweep_deg >= 0.0 { (*start_deg, start_deg + sweep_deg) } else { (start_deg + sweep_deg, *start_deg) };
+            let first = (a0 / 90.0).ceil() as i64;
+            let quadrants = (first..).map(|q| q as f64 * 90.0).take_while(|a| *a <= a1);
+            [a0, a1].into_iter().chain(quadrants).map(|a| [center[0] + radius * a.to_radians().cos(), center[1] + radius * a.to_radians().sin()]).collect()
+        }
+        _ => return None,
+    };
+    let lo = |p: &[[f64; 2]], i: usize| p.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min);
+    let hi = |p: &[[f64; 2]], i: usize| p.iter().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max);
+    // Outlines are seen point by point; arcs by the corners of their box.
+    let corners = match &plan {
+        Geometry::Arc { .. } => vec![[lo(&pts, 0), lo(&pts, 1)], [hi(&pts, 0), lo(&pts, 1)], [hi(&pts, 0), hi(&pts, 1)], [lo(&pts, 0), hi(&pts, 1)]],
+        _ => pts,
+    };
+    let seen: Vec<[f64; 2]> = corners.iter().map(|p| [view[0] * p[0] + view[3] * p[1], view[1] * p[0] + view[4] * p[1]]).collect();
+    // Plan box: stored (top, left, bottom, right) read as (x max, y min, x min, y max).
+    let plan_box = [b[1], b[0], b[3], b[2]];
+    let tol = tolerance(&plan_box);
+    let fits = [(lo(&seen, 0), plan_box[0]), (lo(&seen, 1), plan_box[1]), (hi(&seen, 0), plan_box[2]), (hi(&seen, 1), plan_box[3])].iter().all(|(x, y)| (x - y).abs() <= tol);
+    fits.then_some(plan)
+}
+
+/// Polygon vertices (stored frame), each inside the box when one is given.
+fn polygon_at(d: &[u8], format_revision: u32, b: Option<&[f64; 4]>) -> Option<Geometry> {
+    let g = geometry_offset(format_revision);
+    let (count_at, verts_at) = if is_2021(format_revision) { (g + 0x26, g + 0x28) } else { (g + 0x22, g + 0x24) };
+    let n = u16::from_le_bytes(d.get(count_at..count_at + 2)?.try_into().ok()?) as usize;
+    if n < 2 || verts_at + n * 16 > d.len() {
+        return None;
+    }
+    let pts = (0..n)
+        .map(|i| {
+            let (x, y) = (f64_at(d, verts_at + 16 * i)?, f64_at(d, verts_at + 16 * i + 8)?);
+            (b.is_none_or(|b| inside(b, x, y)) && x.abs() < 1e9 && y.abs() < 1e9).then_some([x, y, 0.0])
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Geometry::Polyline { points: pts, closed: true })
 }
 
 /// All geometry of a record in plan coordinates: [`decode`] for simple
@@ -204,8 +287,8 @@ pub fn decode_all(rec: &RawRecord<'_>, format_revision: u32) -> Vec<Geometry> {
 /// Absolute z of a wall's base (see [`wall_stored`]).
 pub fn wall_bottom(rec: &RawRecord<'_>, format_revision: u32) -> Option<f64> {
     match rec.type_code {
-        WALL => f64_at(rec.data, if is_2019(format_revision) { 0xCF } else { 0xC0 }),
-        ROUND_WALL => f64_at(rec.data, if is_2019(format_revision) { 0xF2 } else { 0xE4 }),
+        WALL => f64_at(rec.data, if is_2021(format_revision) { 0xCF } else { 0xC0 }),
+        ROUND_WALL => f64_at(rec.data, if is_2021(format_revision) { 0xF2 } else { 0xE4 }),
         _ => None,
     }
 }
@@ -220,21 +303,11 @@ pub fn profile(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
     }
     let d = rec.data;
     let g = geometry_offset(format_revision);
-    let k = if is_2019(format_revision) { g + 0x24 } else { g + 0x20 };
+    let k = if is_2021(format_revision) { g + 0x24 } else { g + 0x20 };
     let stored = match rec.type_code {
         RECTANGLE => rectangle_at(d, None, k),
         OVAL => oval_at(d, None, k),
-        POLYGON => {
-            let (count_at, verts_at) = if is_2019(format_revision) { (g + 0x26, g + 0x28) } else { (g + 0x22, g + 0x24) };
-            let n = u16::from_le_bytes(d.get(count_at..count_at + 2)?.try_into().ok()?) as usize;
-            if n < 3 || verts_at + n * 16 > d.len() {
-                return None;
-            }
-            let pts = (0..n)
-                .map(|i| Some([f64_at(d, verts_at + 16 * i)?, f64_at(d, verts_at + 16 * i + 8)?, 0.0]))
-                .collect::<Option<Vec<_>>>()?;
-            pts.iter().flatten().all(|v| v.is_finite() && v.abs() < 1e9).then_some(Geometry::Polyline { points: pts, closed: true })
-        }
+        POLYGON => polygon_at(d, format_revision, None).filter(|g| matches!(g, Geometry::Polyline { points, .. } if points.len() >= 3)),
         _ => None,
     }?;
     Some(to_plan(stored))
@@ -264,14 +337,14 @@ pub fn decode(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
     decode_stored(rec, format_revision).map(to_plan)
 }
 
-/// Text (type 10), VW2019+ offsets (VW2018: 0xC less): u16 character count
+/// Text (type 10), VW2021+ offsets (VW2018: 0xC less): u16 character count
 /// at 0xA6, anchor (stored y, x) at 0xA8, direction (stored y, x) at 0xB8,
 /// vertical and horizontal alignment bytes at 0xE8 and 0xE9, f64 font size in
 /// points at 0x108 (VW2018: u16 at 0xFC). The UTF-16 text ends the record;
 /// `\r` separates lines.
 fn text(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
     let d = rec.data;
-    let new = is_2019(format_revision);
+    let new = is_2021(format_revision);
     let at = |o: usize| if new { o } else { o - 0xC };
     let n = u16::from_le_bytes(d.get(at(0xA6)..at(0xA6) + 2)?.try_into().ok()?) as usize;
     let start = d.len().checked_sub(2 * n)?;
@@ -318,7 +391,7 @@ fn text(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
 /// are child records of type 41, see [`mesh_face`].
 fn mesh_vertices(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
     let d = rec.data;
-    let at = if is_2019(format_revision) { 0xD0 } else { 0xC4 };
+    let at = if is_2021(format_revision) { 0xD0 } else { 0xC4 };
     let n = u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?) as usize;
     if at + 4 + 28 * n != d.len() {
         return None;
@@ -333,7 +406,7 @@ fn mesh_vertices(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> 
 }
 
 /// Mesh face (type 41): N one-based u32 vertex indices that end the record.
-/// N is the u16 just before them (VW2019+) or at 0x82 (VW2018). Returned
+/// N is the u16 just before them (VW2021+) or at 0x82 (VW2018). Returned
 /// zero-based.
 pub fn mesh_face(rec: &RawRecord<'_>, format_revision: u32) -> Option<Vec<u32>> {
     if rec.type_code != MESH_FACE {
@@ -342,7 +415,7 @@ pub fn mesh_face(rec: &RawRecord<'_>, format_revision: u32) -> Option<Vec<u32>> 
     let d = rec.data;
     let fits = |n: usize| {
         let Some(start) = d.len().checked_sub(4 * n) else { return false };
-        let at = if is_2019(format_revision) { start.wrapping_sub(2) } else { 0x82 };
+        let at = if is_2021(format_revision) { start.wrapping_sub(2) } else { 0x82 };
         d.get(at..at + 2).is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) as usize == n)
     };
     let n = (3..=d.len().saturating_sub(0x80) / 4).find(|&n| fits(n))?;
@@ -354,13 +427,13 @@ pub fn mesh_face(rec: &RawRecord<'_>, format_revision: u32) -> Option<Vec<u32>> 
 
 /// 3D polygon (type 25): its vertices, plain (x, y, z) triples like all 3D
 /// data, are the last 24 x N bytes of the record. N is the u16 just before
-/// them (VW2019+) or at 0x82 (VW2018). 40 of 42 VW2022 samples fit their
+/// them (VW2021+) or at 0x82 (VW2018). 40 of 42 VW2022 samples fit their
 /// stored plan box exactly; the rest sit in a parent frame.
 fn polygon_3d(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geometry> {
     let d = rec.data;
     let count = |n: usize| -> bool {
         let Some(start) = d.len().checked_sub(24 * n) else { return false };
-        if is_2019(format_revision) {
+        if is_2021(format_revision) {
             start >= 2 && d.get(start - 2..start).is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) as usize == n)
         } else {
             d.get(0x82..0x84).is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) as usize == n)
@@ -420,9 +493,9 @@ pub fn to_plan(g: Geometry) -> Geometry {
 /// the images of the local x, y and z axes and the origin, relative to the
 /// parent. VW2018 offsets: symbol instance (15) 0x8A, extrusion (24),
 /// sweep (34) and CSG solid (84) 0xC0, plug-in object (86) 0xE4, solid (95)
-/// 0x88; VW2019+ adds 0xC. Rejected unless the 3x3 part is orthonormal.
+/// 0x88; VW2021+ adds 0xC. Rejected unless the 3x3 part is orthonormal.
 pub fn transform(rec: &RawRecord<'_>, format_revision: u32) -> Option<Transform> {
-    let new = is_2019(format_revision);
+    let new = is_2021(format_revision);
     let at = match rec.type_code {
         SYMBOL_INSTANCE => 0x8A,
         EXTRUDE | SWEEP | CSG_SOLID => 0xC0,
@@ -451,7 +524,7 @@ pub fn transform(rec: &RawRecord<'_>, format_revision: u32) -> Option<Transform>
 ///   absolute z of its bottom at 0xD4 (0xC8): first-floor slabs 500 thick
 ///   sit at 3050 under a layer at 3550.
 pub fn extrusion_depth(rec: &RawRecord<'_>, format_revision: u32) -> Option<(f64, f64)> {
-    let sh = if is_2019(format_revision) { 0xC } else { 0 };
+    let sh = if is_2021(format_revision) { 0xC } else { 0 };
     let (depth, base) = match rec.type_code {
         EXTRUDE => (f64_at(rec.data, 0xA0 + sh)?, 0.0),
         SLAB => (f64_at(rec.data, 0xC0 + sh)?, f64_at(rec.data, 0xC8 + sh)?),
@@ -476,21 +549,21 @@ pub fn sweep_params(rec: &RawRecord<'_>) -> Option<(f64, f64, f64)> {
 }
 
 /// Operation code of a CSG solid (type 84), one byte at 0x171 (0x17D in
-/// VW2019+), right after the matrix block: 1 union, 2 intersection,
+/// VW2021+), right after the matrix block: 1 union, 2 intersection,
 /// 3 difference, 26 a solid without history (Parasolid body only, in a
 /// type-114 child), 16/17/19 one-operand features.
 pub fn csg_operation(rec: &RawRecord<'_>, format_revision: u32) -> Option<u8> {
     if rec.type_code != CSG_SOLID {
         return None;
     }
-    let at = if is_2019(format_revision) { 0x17D } else { 0x171 };
+    let at = if is_2021(format_revision) { 0x17D } else { 0x171 };
     rec.data.get(at).copied()
 }
 
 /// CSG operation code of a solid without history.
 pub const CSG_GENERIC: u8 = 26;
 
-/// Straight wall (type 68). VW2019+: start (stored y, x) at 0x9E, end at
+/// Straight wall (type 68). VW2021+: start (stored y, x) at 0x9E, end at
 /// 0xAE, one byte, thickness at 0xBF, then three (top, bottom) pairs of
 /// absolute heights from 0xC7 (overall, start, end; equal in almost all
 /// samples). VW2018: start at 0x90, end at 0xA0, thickness 0xB0, heights
@@ -500,7 +573,7 @@ pub const CSG_GENERIC: u8 = 26;
 /// starts at z = 0; [`wall_bottom`] gives the absolute base.
 pub fn wall_stored(rec: &RawRecord<'_>, format_revision: u32) -> Option<[Geometry; 2]> {
     let d = rec.data;
-    let (s, t, h) = if is_2019(format_revision) { (0x9E, 0xBF, 0xC7) } else { (0x90, 0xB0, 0xB8) };
+    let (s, t, h) = if is_2021(format_revision) { (0x9E, 0xBF, 0xC7) } else { (0x90, 0xB0, 0xB8) };
     let (sx, sy, ex, ey) = (f64_at(d, s)?, f64_at(d, s + 8)?, f64_at(d, s + 16)?, f64_at(d, s + 24)?);
     let thickness = f64_at(d, t)?;
     let height = f64_at(d, h)? - f64_at(d, h + 8)?;
@@ -522,14 +595,14 @@ pub fn wall_stored(rec: &RawRecord<'_>, format_revision: u32) -> Option<[Geometr
 /// Round wall (type 89). VW2018: start (stored y, x) at 0x90, end at 0xA0,
 /// centre at 0xB0, then the arc as start angle at 0xC0 and sweep at 0xC8 in
 /// the stored frame (from the end point round to the start point), thickness at 0xD4, then three (top, bottom)
-/// pairs from 0xDC like straight walls. VW2019+ is assumed 0xE later, as for
+/// pairs from 0xDC like straight walls. VW2021+ is assumed 0xE later, as for
 /// straight walls (no sample); the record is only accepted when start and
 /// end lie at the same distance from the centre and the sweep matches them.
 /// Gives the axis as an arc and the body as an annular sector extruded from
 /// z = 0; [`wall_bottom`] gives the absolute base.
 pub fn round_wall_stored(rec: &RawRecord<'_>, format_revision: u32) -> Option<[Geometry; 2]> {
     let d = rec.data;
-    let o = if is_2019(format_revision) { 0xE } else { 0 };
+    let o = if is_2021(format_revision) { 0xE } else { 0 };
     let pt = |at: usize| Some([f64_at(d, at + o)?, f64_at(d, at + o + 8)?]);
     let (s, e, c) = (pt(0x90)?, pt(0xA0)?, pt(0xB0)?);
     let (start, sweep) = (f64_at(d, 0xC0 + o)?, f64_at(d, 0xC8 + o)?);
@@ -578,28 +651,14 @@ pub fn decode_stored(rec: &RawRecord<'_>, format_revision: u32) -> Option<Geomet
         RECTANGLE => {
             let b = bbox(rec, g)?;
             // Corner, direction of the first side, then the two signed side
-            // lengths. VW2019+ stores them 4 bytes later than VW2018.
-            rectangle_at(d, Some(&b), if is_2019(format_revision) { g + 0x24 } else { g + 0x20 })
+            // lengths. VW2021+ stores them 4 bytes later than VW2018.
+            rectangle_at(d, Some(&b), if is_2021(format_revision) { g + 0x24 } else { g + 0x20 })
         }
-        OVAL => oval_at(d, Some(&bbox(rec, g)?), if is_2019(format_revision) { g + 0x24 } else { g + 0x20 }),
-        ARC => arc_at(d, &bbox(rec, g)?, if is_2019(format_revision) { g + 0x28 } else { g + 0x24 }),
-        POLYGON => {
-            let b = bbox(rec, g)?;
-            let (count_at, verts_at) = if is_2019(format_revision) { (g + 0x26, g + 0x28) } else { (g + 0x22, g + 0x24) };
-            let n = u16::from_le_bytes(d.get(count_at..count_at + 2)?.try_into().ok()?) as usize;
-            if n < 2 || verts_at + n * 16 > d.len() {
-                return None;
-            }
-            let pts: Option<Vec<[f64; 3]>> = (0..n)
-                .map(|i| {
-                    let (x, y) = (f64_at(d, verts_at + 16 * i)?, f64_at(d, verts_at + 16 * i + 8)?);
-                    inside(&b, x, y).then_some([x, y, 0.0])
-                })
-                .collect();
-            Some(Geometry::Polyline { points: pts?, closed: true })
-        }
+        OVAL => oval_at(d, Some(&bbox(rec, g)?), if is_2021(format_revision) { g + 0x24 } else { g + 0x20 }),
+        ARC => arc_at(d, Some(&bbox(rec, g)?), if is_2021(format_revision) { g + 0x28 } else { g + 0x24 }),
+        POLYGON => polygon_at(d, format_revision, Some(&bbox(rec, g)?)),
         POLYLINE => {
-            let (count_at, verts_at) = if is_2019(format_revision) { (g + 0x26, g + 0x28) } else { (g + 0x22, g + 0x24) };
+            let (count_at, verts_at) = if is_2021(format_revision) { (g + 0x26, g + 0x28) } else { (g + 0x22, g + 0x24) };
             polyline_at(d, count_at, verts_at)
         }
         _ => None,
@@ -654,6 +713,34 @@ mod tests {
 
     fn decode_all_stored(r: &RawRecord<'_>, rev: u32) -> Vec<Geometry> {
         wall_stored(r, rev).map(Vec::from).unwrap_or_default()
+    }
+
+    #[test]
+    fn objects_on_a_layer_in_a_3d_view_have_a_view_box() {
+        // Isometric view of a VW2018 layer (rows as stored).
+        let view = [0.5f64.sqrt(), -(1.0f64 / 6.0).sqrt(), (1.0f64 / 3.0).sqrt(), 0.5f64.sqrt(), (1.0f64 / 6.0).sqrt(), -(1.0f64 / 3.0).sqrt(), 0.0, (2.0f64 / 3.0).sqrt(), (1.0f64 / 3.0).sqrt()];
+        let mut layer = vec![0u8; 0x200];
+        layer[0x19] = 31;
+        for (i, v) in view.iter().enumerate() {
+            layer[0x15C + 8 * i..0x164 + 8 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        assert_eq!(layer_view(&raw(&layer), 0x9c0), Some(view));
+        assert_eq!(layer_view(&raw(&layer), 0x9e0), None);
+        // A circle of radius 25.4 at stored (9283.272, -17302.517): its plan
+        // square seen in the view spans 71.84 x 41.48 (the stored box in Payne).
+        let (cy, cx, r) = (-17302.517, 9283.272, 25.4);
+        let seen = |x: f64, y: f64| [view[0] * x + view[3] * y, view[1] * x + view[4] * y];
+        let corners = [seen(cx - r, cy - r), seen(cx + r, cy - r), seen(cx + r, cy + r), seen(cx - r, cy + r)];
+        let lo = |i: usize| corners.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min);
+        let hi = |i: usize| corners.iter().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max);
+        assert!((hi(0) - lo(0) - 71.842).abs() < 1e-3 && (hi(1) - lo(1) - 41.478).abs() < 1e-3);
+        // Stored box (x max, y min, x min, y max) with stored x = plan y.
+        let d = rec(ARC, 0x60, &[(0, hi(1)), (8, lo(0)), (16, lo(1)), (24, hi(0)), (0x24, cy), (0x2C, cx + r), (0x34, cy), (0x3C, cx + r), (0x44, cy), (0x4C, cx), (0x54, 90.0), (0x5C, 360.0)], &[]);
+        assert!(decode(&raw(&d), 0x9c0).is_none());
+        let Some(Geometry::Arc { center, radius, sweep_deg, .. }) = decode_in_view(&raw(&d), 0x9c0, &view) else { panic!() };
+        assert!((center[0] - cx).abs() < 1e-9 && (center[1] - cy).abs() < 1e-9 && (radius - r).abs() < 1e-9 && sweep_deg == 360.0);
+        let other = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0];
+        assert!(decode_in_view(&raw(&d), 0x9c0, &other).is_none());
     }
 
     #[test]
@@ -760,7 +847,7 @@ mod tests {
 
     #[test]
     fn reads_csg_operation() {
-        // VW2018 (374 bytes) and VW2019+ (386 bytes) CSG solids: subtraction.
+        // VW2018 (374 bytes) and VW2021+ (386 bytes) CSG solids: subtraction.
         let mut d = vec![0u8; 374];
         d[0x19] = CSG_SOLID;
         d[0x171] = 3;

@@ -25,7 +25,7 @@ a 31 (2026). La lista de archivos usados está en `samples/private/public/MANIFE
 
 | Offset | Tipo | Contenido |
 |---|---|---|
-| 0x00 | u32 | Revisión de formato = longitud del bloque de prefijo (0x858 VW13, 0x8a8 VW21, 0x9c0 VW23, 0x9d4 VW24, 0x9e0 VW26+) |
+| 0x00 | u32 | Revisión de formato = longitud del bloque de prefijo (0x858 VW13, 0x8a8 VW21, 0x9c0 VW23, 0x9d4 VW24, 0x9e0 VW26+; la disposición nueva de los registros empieza en 0x9e0) |
 | 0x04 | u32 | Siempre 0 |
 | 0x08 | u32 | Siempre 0x94 (offset del prefijo) |
 | 0x0C | u16 | Longitud N del bloque de identificación (32) |
@@ -145,9 +145,14 @@ cae en el centro de su caja leída como (arriba, izquierda, abajo, derecha), y 1
 de 1820 extrusiones encajan en su caja solo con el intercambio (ver 1.9).
 
 Después del bloque de atributos, los objetos dibujables guardan su extensión en
-`G` = 0x68 (revisión de formato 0x9d4, VW2019, en adelante) o 0x60 (formato 2018,
-0x9c0). Lo que cuenta es la **revisión de formato**, no la versión que guardó: un
-VW2022 que exporta a formato 2018 escribe la disposición vieja. Todo en `f64`, en mm.
+`G` = 0x68 (revisión de formato 0x9e0, VW2021, en adelante) o 0x60 (antes: 0x9c0
+de VW2018 y 0x9d4 de VW2019). Lo que cuenta es la **revisión de formato**, no la
+versión que guardó: un VW2022 que exporta a formato 2018 escribe la disposición
+vieja. **VW2019 (0x9d4) usa la disposición de VW2018:** en la única muestra de VW2019
+(marionette) todas las líneas, rectángulos, arcos, polígonos, polilíneas, textos,
+loci y extrusiones se leen con los offsets de 2018 y ninguno con los nuevos. Antes
+el umbral era 0x9d4 y esa muestra salía casi vacía. En este documento "VW2019+"
+significa revisión 0x9e0 en adelante. Todo en `f64`, en mm.
 
 | Desde G | Contenido |
 |---|---|
@@ -171,11 +176,24 @@ La dirección del rectángulo no siempre es unitaria (VW2026 escribe (0, 90) par
 lado vertical), así que se normaliza. Los lados llevan signo. Cada decodificación se
 valida contra la caja: las cuatro esquinas o todos los vértices deben caer en ella.
 
-Corpus: líneas 13204/13204, rectángulos 1940/2814, polígonos 4055/4491, arcos
-111229/112580, polilíneas 26184/26184. Casi todos los rectángulos fallidos están en
-un archivo híbrido 2D/3D (Payne, VW2018) y en SkatePark2: los puntos están en el
-sistema local de un objeto padre (ver 1.9) y la caja no coincide; pendiente ver
-qué matriz usan ahí.
+**Capas guardadas en una vista 3D.** La capa guarda la rotación de su vista: 9 `f64`
+(por filas) en 0x15C del registro de capa (0x168 desde la revisión 0x9e0); es la
+identidad en las capas en planta. Si no es la identidad, la geometría 2D sigue en el
+plano de la capa, pero la **caja guardada es la de la vista**: los puntos de planta
+`(x, y, 0)` pasados por la traspuesta de la matriz, cuyas dos primeras coordenadas
+recorren la caja en orden de planta. Cuentan los vértices de rectángulos y polígonos
+y las cuatro esquinas de la caja en planta de los arcos: un círculo de radio 25,4 en
+vista isométrica tiene caja de 71,84 × 41,48, la de su cuadrado de 50,8. Así se
+validan (`geometry::decode_in_view`) las capas "2d Ground plan" de Payne.
+
+Corpus (VW2018+): líneas 15040/15040, rectángulos 4978/5292, óvalos 108/116,
+polígonos 3727/3774, arcos 113903/114285, polilíneas 27255/27255, textos 49717/49727,
+loci 48779/48779. Casi todo lo que falta (297 rectángulos y 376 arcos) está en la
+capa "2d Section of theatre" de Payne: la vista de la capa es la misma, pero las cajas
+cuadran con los objetos puestos en un plano vertical (planta `(x, y)` → `(x, 0, y)`).
+Falta saber dónde guarda el objeto ese plano; el registro (176 bytes) no tiene más
+datos y la cabecera solo difiere en el `u32` de 0x32 (9 en planta, 0x80000146 en el
+corte).
 
 ### 1.8 Muros rectos (tipo 68)
 
@@ -537,11 +555,13 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
     ~~Capas de hoja~~ (resuelto, X + 0x2E).
 14. Referencia de una losa o un techo a su estilo (107, 102) y capas con nombre de
     losas y techos: el corpus no trae estilos con nombre (sección 1.10).
+15. Plano de los objetos 2D de la capa de corte de Payne (sección 1.7).
 
 ## 4. Bitácora
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-11-30 | marionette (VW2019), Payne | VW2019 (0x9d4) usa la disposición de VW2018 (umbral nuevo: 0x9e0). Vista 3D de la capa en 0x15C/0x168; la caja de los objetos 2D es la de esa vista. Rectángulos 88 → 94 %, polígonos 93 → 99 %, arcos 98,3 → 99,7 %, textos, loci y polilíneas 100 %. |
 | 2026-11-30 | bedlam (floor-plan, fringe, v2), 76 públicos | Pisos (`STRY`): nombre, sufijo y elevación; capa → piso por el `u32` en 0xF4 (38/38 capas en o sobre su piso). Componentes de losas (149/149 suman el espesor) y techos. |
 | 2026-11-30 | 9 archivos nuevos de GitHub (76 en total; uno de VW2027) | Elevación de capa en VW2025 (0x20E y 0x216, X − 0x12 y X − 0xA). Con el corpus nuevo: 5509/5509 cuerpos XT, 9393/9393 plug-ins, 121/121 aberturas; los muros sin estilo de VW2025 no tienen lista de componentes. |
 | 2026-11-29 | bedlam, WallTest | Función de las capas (`u16` antes de la clase). Vanos de símbolos y rebajes leídos del cuerpo del muro: todas las aberturas con tamaño y antepecho. |

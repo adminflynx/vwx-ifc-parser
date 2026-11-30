@@ -117,7 +117,7 @@ fn symbol_ref(r: &RawRecord<'_>, rev: u32) -> Option<u32> {
     if r.type_code != crate::geometry::SYMBOL_INSTANCE {
         return None;
     }
-    let at = if rev >= crate::geometry::REVISION_2019 { 0x8E } else { 0x82 };
+    let at = if rev >= crate::geometry::REVISION_2021 { 0x8E } else { 0x82 };
     r.data.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
 }
 
@@ -238,6 +238,8 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
     let mut id_of: Vec<Option<String>> = vec![None; recs.len()];
     let mut used_ids = std::collections::HashSet::new();
     let mut layer_of: Vec<Option<String>> = vec![None; recs.len()];
+    // 3D view each layer was saved in (see geometry::decode_in_view).
+    let mut views: BTreeMap<String, [f64; 9]> = BTreeMap::new();
     // Symbol definition (index into doc.symbol_definitions) containing each record.
     let mut symdef_of: Vec<Option<usize>> = vec![None; recs.len()];
     let mut bodies: Vec<(String, crate::xtmesh::Mesh)> = Vec::new();
@@ -261,6 +263,9 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
             ObjectType::Layer => {
                 let name = name_of(r).unwrap_or_else(|| format!("Layer {}", name_index(r)));
                 layer_of[i] = Some(name.clone());
+                if let Some(v) = crate::geometry::layer_view(r, h.format_revision) {
+                    views.insert(name.clone(), v);
+                }
                 let (elevation, wall_height, scale, kind) = layer_levels(r);
                 doc.layers.push(Layer {
                     name,
@@ -342,7 +347,13 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                     ifc: None,
                     symbol: symbol_ref(r, h.format_revision).and_then(|k| names.get(k)).map(str::to_string),
                     transform: crate::geometry::transform(r, h.format_revision),
-                    geometry: crate::geometry::decode_all(r, h.format_revision),
+                    geometry: {
+                        let g = crate::geometry::decode_all(r, h.format_revision);
+                        match layer_of[i].as_ref().and_then(|l| views.get(l)) {
+                            Some(v) if g.is_empty() => crate::geometry::decode_in_view(r, h.format_revision, v).into_iter().collect(),
+                            _ => g,
+                        }
+                    },
                     opening: None,
                     components: Vec::new(),
                 });
@@ -557,7 +568,7 @@ pub fn wall_components(r: &RawRecord<'_>, names: &NameTable) -> Option<Vec<vwx_m
 
 /// Gives walls, slabs and roofs their components: their own component list
 /// (a type 69 child), else for walls the one of the wall style named by the
-/// u32 at 0xF7 (VW2019+ layout).
+/// u32 at 0xF7 (VW2021+ layout).
 ///
 /// Slabs (71) and roofs (83, 87) keep the same list layout, offsets measured
 /// from the slab's middle plane. Lists of unstyled slabs hold one unnamed
@@ -596,7 +607,7 @@ fn attach_components(doc: &mut Document, recs: &[RawRecord<'_>], parent: &[Optio
             continue;
         }
         let Some(oi) = object_of[i] else { continue };
-        let style = (is_wall && rev >= crate::geometry::REVISION_2019)
+        let style = (is_wall && rev >= crate::geometry::REVISION_2021)
             .then(|| r.data.get(0xF7..0xFB).map(|b| u32::from_le_bytes(b.try_into().unwrap())))
             .flatten()
             .and_then(|k| styles.get(&k));
