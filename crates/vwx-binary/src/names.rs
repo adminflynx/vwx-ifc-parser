@@ -98,11 +98,17 @@ impl NameTable {
     }
 
     pub fn from_records(records: &[RawRecord<'_>]) -> Self {
-        records.iter().find_map(NameTable::parse).unwrap_or_default()
+        records
+            .iter()
+            .find_map(NameTable::parse)
+            .unwrap_or_default()
     }
 
     pub fn get(&self, index: u32) -> Option<&str> {
-        self.names.get(&index).map(String::as_str).filter(|s| !s.is_empty())
+        self.names
+            .get(&index)
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
     }
 }
 
@@ -119,7 +125,14 @@ mod tests {
     }
 
     fn record(data: &[u8]) -> RawRecord<'_> {
-        RawRecord { offset: 0, len: data.len(), type_code: NAME_LIST_TYPE, index: 0, flags: 0, data }
+        RawRecord {
+            offset: 0,
+            len: data.len(),
+            type_code: NAME_LIST_TYPE,
+            index: 0,
+            flags: 0,
+            data,
+        }
     }
 
     #[test]

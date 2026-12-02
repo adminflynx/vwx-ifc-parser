@@ -42,8 +42,14 @@ pub fn diff(a: &[u8], b: &[u8], merge_gap: usize) -> Diff {
         .take_while(|(x, y)| x == y)
         .count();
 
-    let changed_a = Region { offset: common_prefix, len: a.len() - common_prefix - common_suffix };
-    let changed_b = Region { offset: common_prefix, len: b.len() - common_prefix - common_suffix };
+    let changed_a = Region {
+        offset: common_prefix,
+        len: a.len() - common_prefix - common_suffix,
+    };
+    let changed_b = Region {
+        offset: common_prefix,
+        len: b.len() - common_prefix - common_suffix,
+    };
 
     let mut same_size_regions: Vec<Region> = Vec::new();
     if a.len() == b.len() {
@@ -55,7 +61,15 @@ pub fn diff(a: &[u8], b: &[u8], merge_gap: usize) -> Diff {
         }
     }
 
-    Diff { len_a: a.len(), len_b: b.len(), common_prefix, common_suffix, changed_a, changed_b, same_size_regions }
+    Diff {
+        len_a: a.len(),
+        len_b: b.len(),
+        common_prefix,
+        common_suffix,
+        changed_a,
+        changed_b,
+        same_size_regions,
+    }
 }
 
 #[cfg(test)]
@@ -78,7 +92,10 @@ mod tests {
         let a = b"aaaaaaaaaa";
         let b = b"aXaXaaaaXa";
         let d = diff(a, b, 1);
-        assert_eq!(d.same_size_regions, vec![Region { offset: 1, len: 3 }, Region { offset: 8, len: 1 }]);
+        assert_eq!(
+            d.same_size_regions,
+            vec![Region { offset: 1, len: 3 }, Region { offset: 8, len: 1 }]
+        );
     }
 
     #[test]

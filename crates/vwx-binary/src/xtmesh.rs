@@ -29,7 +29,11 @@ fn dot(a: P3, b: P3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn cross(a: P3, b: P3) -> P3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn norm(a: P3) -> f64 {
     dot(a, a).sqrt()
@@ -122,14 +126,22 @@ impl<'a> Builder<'a> {
             Some(s) => s.clone(),
             None => {
                 // Sample in the direction of the edge's own fin.
-                let own_fin = if own { fin } else { self.xt.node(edge.ptr("fin")).unwrap_or(fin) };
+                let own_fin = if own {
+                    fin
+                } else {
+                    self.xt.node(edge.ptr("fin")).unwrap_or(fin)
+                };
                 let s = self.sample_fin(own_fin, edge)?;
                 self.edge_samples.insert(edge_ix, s.clone());
                 s
             }
         };
         let flip = !own && self.xt.node(edge.ptr("fin")).is_some();
-        Some(if flip { samples.into_iter().rev().collect() } else { samples })
+        Some(if flip {
+            samples.into_iter().rev().collect()
+        } else {
+            samples
+        })
     }
 
     fn sample_fin(&mut self, fin: &Node, edge: &Node) -> Option<Vec<u32>> {
@@ -142,9 +154,14 @@ impl<'a> Builder<'a> {
             .or_else(|| self.xt.node(fin.ptr("other")).and_then(|o| o.ptr("vertex")));
         let start = self.point_of_vertex(start_v);
         let end = self.point_of_vertex(end_v);
-        let curve = self.xt.node(edge.ptr("curve")).or_else(|| self.xt.node(fin.ptr("curve")));
+        let curve = self
+            .xt
+            .node(edge.ptr("curve"))
+            .or_else(|| self.xt.node(fin.ptr("curve")));
         let forward = !fin.reversed();
-        let inner = curve.and_then(|c| self.sample_curve(c, start, end, forward)).unwrap_or_default();
+        let inner = curve
+            .and_then(|c| self.sample_curve(c, start, end, forward))
+            .unwrap_or_default();
         let a = match self.vertex_id(start_v) {
             Some(a) => a,
             None => {
@@ -174,7 +191,13 @@ impl<'a> Builder<'a> {
 
     /// Points along `curve` from `start` to `end` (both included), going with
     /// the curve when `forward`.
-    fn sample_curve(&mut self, c: &Node, start: Option<P3>, end: Option<P3>, forward: bool) -> Option<Vec<P3>> {
+    fn sample_curve(
+        &mut self,
+        c: &Node,
+        start: Option<P3>,
+        end: Option<P3>,
+        forward: bool,
+    ) -> Option<Vec<P3>> {
         let forward = forward != c.reversed();
         match c.node_type {
             LINE => Some(vec![start?, end?]),
@@ -187,7 +210,10 @@ impl<'a> Builder<'a> {
                     let r = c.real("radius")? * MM_PER_UNIT;
                     (r, r)
                 } else {
-                    (c.real("major_radius")? * MM_PER_UNIT, c.real("minor_radius")? * MM_PER_UNIT)
+                    (
+                        c.real("major_radius")? * MM_PER_UNIT,
+                        c.real("minor_radius")? * MM_PER_UNIT,
+                    )
                 };
                 let angle = |p: P3| {
                     let v = sub(p, centre);
@@ -195,13 +221,19 @@ impl<'a> Builder<'a> {
                 };
                 let t0 = start.map(angle).unwrap_or(0.0);
                 let t1 = end.map(angle).unwrap_or(t0);
-                let mut sweep = if forward { (t1 - t0).rem_euclid(TAU) } else { -(t0 - t1).rem_euclid(TAU) };
+                let mut sweep = if forward {
+                    (t1 - t0).rem_euclid(TAU)
+                } else {
+                    -(t0 - t1).rem_euclid(TAU)
+                };
                 if sweep.abs() < 1e-9 {
                     sweep = if forward { TAU } else { -TAU };
                 }
                 let n = ((sweep.abs() / STEP).ceil() as usize).max(1);
                 let at = |t: f64| add(centre, add(scale(x, ra * t.cos()), scale(y, rb * t.sin())));
-                let mut pts: Vec<P3> = (0..=n).map(|i| at(t0 + sweep * i as f64 / n as f64)).collect();
+                let mut pts: Vec<P3> = (0..=n)
+                    .map(|i| at(t0 + sweep * i as f64 / n as f64))
+                    .collect();
                 if let Some(s) = start {
                     pts[0] = s;
                 }
@@ -226,7 +258,9 @@ impl<'a> Builder<'a> {
     fn cached_polyline(&mut self, start: P3, end: P3) -> Option<Vec<P3>> {
         let mut best = None;
         for (i, pl) in self.polylines.iter().enumerate() {
-            let (Some(&a), Some(&z)) = (pl.first(), pl.last()) else { continue };
+            let (Some(&a), Some(&z)) = (pl.first(), pl.last()) else {
+                continue;
+            };
             let dir = if dist(a, start) < TOL && dist(z, end) < TOL {
                 true
             } else if dist(a, end) < TOL && dist(z, start) < TOL {
@@ -290,7 +324,9 @@ impl<'a> Builder<'a> {
             .unwrap_or_else(|| self.triangulate_projected(&loops));
         let start = self.mesh.triangles.len();
         self.mesh.triangles.extend(tris);
-        self.mesh.faces.push((face.index, start..self.mesh.triangles.len()));
+        self.mesh
+            .faces
+            .push((face.index, start..self.mesh.triangles.len()));
     }
 
     /// A tube-like face (swept or B-spline surface between two separate
@@ -303,7 +339,9 @@ impl<'a> Builder<'a> {
             scale(s, 1.0 / r.len() as f64)
         };
         let (ca, cb) = (centroid(a), centroid(b));
-        let size = |r: &[u32], c: P3| r.iter().map(|&i| dist(v[i as usize], c)).sum::<f64>() / r.len() as f64;
+        let size = |r: &[u32], c: P3| {
+            r.iter().map(|&i| dist(v[i as usize], c)).sum::<f64>() / r.len() as f64
+        };
         // Concentric rings (a flat annulus) are left to the projection.
         if dist(ca, cb) < 0.5 * (size(a, ca) + size(b, cb)) / 2.0 || a.len() < 2 || b.len() < 2 {
             return None;
@@ -321,9 +359,15 @@ impl<'a> Builder<'a> {
         // a's start; keep the direction that pairs the rings most closely.
         let ta = params(a);
         let aligned = |reverse: bool| {
-            let mut b: Vec<u32> = if reverse { b.iter().rev().copied().collect() } else { b.clone() };
+            let mut b: Vec<u32> = if reverse {
+                b.iter().rev().copied().collect()
+            } else {
+                b.clone()
+            };
             let near = |i: usize| dist(v[b[i] as usize], v[a[0] as usize]);
-            let start = (0..b.len()).min_by(|&i, &k| near(i).total_cmp(&near(k))).unwrap_or(0);
+            let start = (0..b.len())
+                .min_by(|&i, &k| near(i).total_cmp(&near(k)))
+                .unwrap_or(0);
             b.rotate_left(start);
             let tb = params(&b);
             let cost: f64 = (0..a.len())
@@ -335,7 +379,11 @@ impl<'a> Builder<'a> {
             (cost, b)
         };
         let (forward, backward) = (aligned(false), aligned(true));
-        let b = if backward.0 <= forward.0 { backward.1 } else { forward.1 };
+        let b = if backward.0 <= forward.0 {
+            backward.1
+        } else {
+            forward.1
+        };
         let tb = params(&b);
         let (na, nb) = (a.len(), b.len());
         let mut tris = Vec::with_capacity(na + nb);
@@ -370,17 +418,29 @@ impl<'a> Builder<'a> {
         if norm(n) == 0.0 {
             return Vec::new();
         }
-        let x = unit(if n[0].abs() < 0.9 { cross([1.0, 0.0, 0.0], n) } else { cross([0.0, 1.0, 0.0], n) });
+        let x = unit(if n[0].abs() < 0.9 {
+            cross([1.0, 0.0, 0.0], n)
+        } else {
+            cross([0.0, 1.0, 0.0], n)
+        });
         let y = cross(n, x);
         let uv = |i: u32| {
             let p = v[i as usize];
             [dot(p, x), dot(p, y)]
         };
-        let rings: Vec<Vec<(P2, u32)>> = loops.iter().map(|r| r.iter().map(|&i| (uv(i), i)).collect()).collect();
+        let rings: Vec<Vec<(P2, u32)>> = loops
+            .iter()
+            .map(|r| r.iter().map(|&i| (uv(i), i)).collect())
+            .collect();
         triangulate_rings(rings, false)
     }
 
-    fn triangulate_on(&mut self, s: &Node, loops: &[Vec<u32>], same_normal: bool) -> Option<Vec<[u32; 3]>> {
+    fn triangulate_on(
+        &mut self,
+        s: &Node,
+        loops: &[Vec<u32>],
+        same_normal: bool,
+    ) -> Option<Vec<[u32; 3]>> {
         let v = self.mesh.vertices.clone();
         match s.node_type {
             PLANE => {
@@ -402,7 +462,14 @@ impl<'a> Builder<'a> {
                 Some(triangulate_rings(rings, false))
             }
             CYLINDER | CONE | SPHERE | TORUS => {
-                let centre = scale(s.vector(if s.node_type == CYLINDER || s.node_type == CONE { "pvec" } else { "centre" })?, MM_PER_UNIT);
+                let centre = scale(
+                    s.vector(if s.node_type == CYLINDER || s.node_type == CONE {
+                        "pvec"
+                    } else {
+                        "centre"
+                    })?,
+                    MM_PER_UNIT,
+                );
                 let axis = unit(s.vector("axis")?);
                 let x = unit(s.vector("x_axis")?);
                 let y = cross(axis, x);
@@ -431,7 +498,11 @@ impl<'a> Builder<'a> {
                 };
                 let mut params: Vec<Vec<(f64, f64, u32)>> = loops
                     .iter()
-                    .map(|r| r.iter().map(|&i| (angle(v[i as usize]), height(v[i as usize]), i)).collect())
+                    .map(|r| {
+                        r.iter()
+                            .map(|&i| (angle(v[i as usize]), height(v[i as usize]), i))
+                            .collect()
+                    })
                     .collect();
                 // A torus is periodic both ways: the tube angle is made
                 // continuous too, and becomes the unrolled direction when the
@@ -439,11 +510,16 @@ impl<'a> Builder<'a> {
                 let mut swapped = false;
                 let mut r_u = r_u;
                 if t == TORUS && minor > 0.0 {
-                    let reference = params.first().and_then(|r| r.first()).map_or(0.0, |p| p.1 / minor);
+                    let reference = params
+                        .first()
+                        .and_then(|r| r.first())
+                        .map_or(0.0, |p| p.1 / minor);
                     let mut tube_winds = false;
                     let mut axis_winds = false;
                     for r in &mut params {
-                        let Some(&(a0, _, _)) = r.first() else { continue };
+                        let Some(&(a0, _, _)) = r.first() else {
+                            continue;
+                        };
                         let mut prev_phi = reference;
                         let mut prev_th = a0;
                         let mut first = true;
@@ -500,7 +576,10 @@ impl<'a> Builder<'a> {
                             SPHERE => {
                                 let up = (w > 0) == same_normal;
                                 let h = if up { radius } else { -radius };
-                                (add(centre, scale(axis, h)), height(add(centre, scale(axis, h))))
+                                (
+                                    add(centre, scale(axis, h)),
+                                    height(add(centre, scale(axis, h))),
+                                )
                             }
                             _ => return None,
                         };
@@ -518,11 +597,27 @@ impl<'a> Builder<'a> {
                         CYLINDER => add(add(centre, scale(ring(th), radius)), scale(axis, q[1])),
                         SPHERE => {
                             let lat = q[1] / radius;
-                            add(centre, add(scale(ring(th), radius * lat.cos()), scale(axis, radius * lat.sin())))
+                            add(
+                                centre,
+                                add(
+                                    scale(ring(th), radius * lat.cos()),
+                                    scale(axis, radius * lat.sin()),
+                                ),
+                            )
                         }
                         _ => {
-                            let (th, phi) = if swapped { (q[1] / radius, q[0] / minor) } else { (th, q[1] / minor) };
-                            add(centre, add(scale(ring(th), radius + minor * phi.cos()), scale(axis, minor * phi.sin())))
+                            let (th, phi) = if swapped {
+                                (q[1] / radius, q[0] / minor)
+                            } else {
+                                (th, q[1] / minor)
+                            };
+                            add(
+                                centre,
+                                add(
+                                    scale(ring(th), radius + minor * phi.cos()),
+                                    scale(axis, minor * phi.sin()),
+                                ),
+                            )
                         }
                     }
                 };
@@ -541,7 +636,7 @@ impl<'a> Builder<'a> {
     fn triangulate_bspline(&mut self, s: &Node, loops: &[Vec<u32>]) -> Option<Vec<[u32; 3]>> {
         let v = &self.mesh.vertices.clone();
         let candidates: Vec<crate::nurbs::Surface> = match s.node_type {
-        SWEPT_SURF => {
+            SWEPT_SURF => {
                 // Sweep range: the extent of the face along the sweep, padded.
                 let dir = unit(s.vector("sweep")?);
                 let along = loops.iter().flatten().map(|&i| dot(v[i as usize], dir));
@@ -549,12 +644,20 @@ impl<'a> Builder<'a> {
                 swept_surfaces(self.xt, s, lo, hi)?
             }
             OFFSET_SURF => offset_surfaces(self.xt, s)?,
-            _ => [true, false].into_iter().filter_map(|h| crate::nurbs::Surface::from_node(self.xt, s, h)).collect(),
+            _ => [true, false]
+                .into_iter()
+                .filter_map(|h| crate::nurbs::Surface::from_node(self.xt, s, h))
+                .collect(),
         };
         let surface = candidates
             .into_iter()
             .map(|surf| {
-                let worst = loops.iter().flatten().step_by(7).map(|&i| surf.invert(v[i as usize]).1).fold(0.0, f64::max);
+                let worst = loops
+                    .iter()
+                    .flatten()
+                    .step_by(7)
+                    .map(|&i| surf.invert(v[i as usize]).1)
+                    .fold(0.0, f64::max);
                 (worst, surf)
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))?
@@ -573,12 +676,22 @@ impl<'a> Builder<'a> {
             })
             .collect();
         // Every loop point must lie on the surface.
-        let size = loops.iter().flatten().map(|&i| norm(sub(v[i as usize], v[loops[0][0] as usize]))).fold(0.0, f64::max);
+        let size = loops
+            .iter()
+            .flatten()
+            .map(|&i| norm(sub(v[i as usize], v[loops[0][0] as usize])))
+            .fold(0.0, f64::max);
         if uv.iter().flatten().any(|p| p.1 > 0.5 + 1e-3 * size) {
             return None;
         }
         // The curved (or closed) direction becomes the first coordinate.
-        let first = if surface.closed[1] && !surface.closed[0] || (!surface.closed[0] && surface.degree[1] > surface.degree[0]) { 1 } else { 0 };
+        let first = if surface.closed[1] && !surface.closed[0]
+            || (!surface.closed[0] && surface.degree[1] > surface.degree[0])
+        {
+            1
+        } else {
+            0
+        };
         let other = 1 - first;
         let (su, sv) = (surface.speed(first), surface.speed(other));
         if surface.closed[first] {
@@ -587,7 +700,11 @@ impl<'a> Builder<'a> {
             let r_u = su * period / TAU;
             let params: Vec<Vec<(f64, f64, u32)>> = uv
                 .iter()
-                .map(|r| r.iter().map(|(p, _, i)| ((p[first] - lo) / period * TAU, p[other] * sv, *i)).collect())
+                .map(|r| {
+                    r.iter()
+                        .map(|(p, _, i)| ((p[first] - lo) / period * TAU, p[other] * sv, *i))
+                        .collect()
+                })
                 .collect();
             let (mut open, rings) = unroll(&params, r_u);
             match rings.len() {
@@ -604,7 +721,14 @@ impl<'a> Builder<'a> {
             };
             return Some(self.refine(tris, &eval));
         }
-        let rings = uv.iter().map(|r| r.iter().map(|(p, _, i)| ([p[first] * su, p[other] * sv], *i)).collect()).collect();
+        let rings = uv
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|(p, _, i)| ([p[first] * su, p[other] * sv], *i))
+                    .collect()
+            })
+            .collect();
         let tris = triangulate_rings_uv(rings, true);
         let eval = |q: P2| {
             let mut p = [0.0; 2];
@@ -626,7 +750,11 @@ impl Builder<'_> {
         let mut gid: Vec<u32> = Vec::new();
         let mut index: HashMap<(u32, i64, i64), usize> = HashMap::new();
         let mut local = |p: (P2, u32)| {
-            let key = (p.1, (p.0[0] * 1e4).round() as i64, (p.0[1] * 1e4).round() as i64);
+            let key = (
+                p.1,
+                (p.0[0] * 1e4).round() as i64,
+                (p.0[1] * 1e4).round() as i64,
+            );
             *index.entry(key).or_insert_with(|| {
                 uv.push(p.0);
                 gid.push(p.1);
@@ -650,7 +778,10 @@ impl Builder<'_> {
                 if ts.len() != 2 {
                     continue;
                 }
-                let (pa, pb) = (pos(&gid, a, &self.mesh.vertices), pos(&gid, b, &self.mesh.vertices));
+                let (pa, pb) = (
+                    pos(&gid, a, &self.mesh.vertices),
+                    pos(&gid, b, &self.mesh.vertices),
+                );
                 let mid = eval([(uv[a][0] + uv[b][0]) / 2.0, (uv[a][1] + uv[b][1]) / 2.0]);
                 let dev = dist(mid, scale(add(pa, pb), 0.5));
                 if dev > tol(dist(pa, pb)) {
@@ -667,8 +798,14 @@ impl Builder<'_> {
                 if !all_boundary {
                     continue;
                 }
-                let c2 = [(uv[tr[0]][0] + uv[tr[1]][0] + uv[tr[2]][0]) / 3.0, (uv[tr[0]][1] + uv[tr[1]][1] + uv[tr[2]][1]) / 3.0];
-                let p: Vec<P3> = tr.iter().map(|&k| pos(&gid, k, &self.mesh.vertices)).collect();
+                let c2 = [
+                    (uv[tr[0]][0] + uv[tr[1]][0] + uv[tr[2]][0]) / 3.0,
+                    (uv[tr[0]][1] + uv[tr[1]][1] + uv[tr[2]][1]) / 3.0,
+                ];
+                let p: Vec<P3> = tr
+                    .iter()
+                    .map(|&k| pos(&gid, k, &self.mesh.vertices))
+                    .collect();
                 let flat = scale(add(add(p[0], p[1]), p[2]), 1.0 / 3.0);
                 let size = dist(p[0], p[1]).max(dist(p[1], p[2])).max(dist(p[2], p[0]));
                 let c3 = eval(c2);
@@ -717,7 +854,10 @@ impl Builder<'_> {
             }
             t.extend(extra);
         }
-        t.into_iter().map(|tr| tr.map(|k| gid[k])).filter(|tr| tr[0] != tr[1] && tr[1] != tr[2] && tr[0] != tr[2]).collect()
+        t.into_iter()
+            .map(|tr| tr.map(|k| gid[k]))
+            .filter(|tr| tr[0] != tr[1] && tr[1] != tr[2] && tr[0] != tr[2])
+            .collect()
     }
 }
 
@@ -726,11 +866,16 @@ impl Builder<'_> {
 /// along each loop. Loops that wind around (rings) are returned apart with
 /// their winding.
 #[allow(clippy::type_complexity)]
-fn unroll(loops: &[Vec<(f64, f64, u32)>], r_u: f64) -> (Vec<Vec<(P2, u32)>>, Vec<(i32, Vec<(P2, u32)>)>) {
+fn unroll(
+    loops: &[Vec<(f64, f64, u32)>],
+    r_u: f64,
+) -> (Vec<Vec<(P2, u32)>>, Vec<(i32, Vec<(P2, u32)>)>) {
     let mut open = Vec::new();
     let mut rings = Vec::new();
     for r in loops {
-        let Some(&(first, _, _)) = r.first() else { continue };
+        let Some(&(first, _, _)) = r.first() else {
+            continue;
+        };
         let mut pts = Vec::with_capacity(r.len());
         let mut prev = first;
         for &(a, h, i) in r {
@@ -768,8 +913,12 @@ fn join_rings(a: Vec<(P2, u32)>, b: Vec<(P2, u32)>, period: f64) -> Vec<(P2, u32
     let target = a0.0[0] + period;
     let j = (0..b.len())
         .min_by(|&i, &k| {
-            let di = (b[i].0[0] - target).rem_euclid(period).min((target - b[i].0[0]).rem_euclid(period));
-            let dk = (b[k].0[0] - target).rem_euclid(period).min((target - b[k].0[0]).rem_euclid(period));
+            let di = (b[i].0[0] - target)
+                .rem_euclid(period)
+                .min((target - b[i].0[0]).rem_euclid(period));
+            let dk = (b[k].0[0] - target)
+                .rem_euclid(period)
+                .min((target - b[k].0[0]).rem_euclid(period));
             di.total_cmp(&dk)
         })
         .unwrap_or(0);
@@ -819,7 +968,10 @@ fn area(r: &[(P2, u32)]) -> f64 {
 /// Triangulate an outer ring with holes (the largest ring is the outer one).
 /// Triangles follow the winding of the outer ring as given.
 fn triangulate_rings(rings: Vec<Vec<(P2, u32)>>, narrow: bool) -> Vec<[u32; 3]> {
-    triangulate_rings_uv(rings, narrow).into_iter().map(|t| t.map(|p| p.1)).collect()
+    triangulate_rings_uv(rings, narrow)
+        .into_iter()
+        .map(|t| t.map(|p| p.1))
+        .collect()
 }
 
 /// Like [`triangulate_rings`], keeping the 2D position of every corner.
@@ -828,7 +980,9 @@ fn triangulate_rings_uv(mut rings: Vec<Vec<(P2, u32)>>, narrow: bool) -> Vec<[(P
     if rings.is_empty() {
         return Vec::new();
     }
-    let outer_ix = (0..rings.len()).max_by(|&a, &b| area(&rings[a]).abs().total_cmp(&area(&rings[b]).abs())).unwrap();
+    let outer_ix = (0..rings.len())
+        .max_by(|&a, &b| area(&rings[a]).abs().total_cmp(&area(&rings[b]).abs()))
+        .unwrap();
     let mut outer = rings.swap_remove(outer_ix);
     let ccw = area(&outer) > 0.0;
     if !ccw {
@@ -860,21 +1014,33 @@ fn max_x(r: &[(P2, u32)]) -> f64 {
 fn segments_cross(a: P2, b: P2, c: P2, d: P2) -> bool {
     let o = |p: P2, q: P2, r: P2| (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
     let (d1, d2, d3, d4) = (o(c, d, a), o(c, d, b), o(a, b, c), o(a, b, d));
-    ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+    ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
 }
 
 /// Splice `hole` into `outer` through the shortest visible bridge.
 fn bridge(outer: Vec<(P2, u32)>, hole: &[(P2, u32)]) -> Vec<(P2, u32)> {
-    let hi = (0..hole.len()).max_by(|&a, &b| hole[a].0[0].total_cmp(&hole[b].0[0])).unwrap();
+    let hi = (0..hole.len())
+        .max_by(|&a, &b| hole[a].0[0].total_cmp(&hole[b].0[0]))
+        .unwrap();
     let m = hole[hi].0;
     let blocked = |p: P2| {
-        let edges = outer.iter().zip(outer.iter().cycle().skip(1)).chain(hole.iter().zip(hole.iter().cycle().skip(1)));
-        edges.take(outer.len() + hole.len()).any(|(a, b)| segments_cross(m, p, a.0, b.0))
+        let edges = outer
+            .iter()
+            .zip(outer.iter().cycle().skip(1))
+            .chain(hole.iter().zip(hole.iter().cycle().skip(1)));
+        edges
+            .take(outer.len() + hole.len())
+            .any(|(a, b)| segments_cross(m, p, a.0, b.0))
     };
     let mut order: Vec<usize> = (0..outer.len()).collect();
     let d2 = |p: P2| (p[0] - m[0]).powi(2) + (p[1] - m[1]).powi(2);
     order.sort_by(|&a, &b| d2(outer[a].0).total_cmp(&d2(outer[b].0)));
-    let oi = order.iter().copied().find(|&i| !blocked(outer[i].0)).unwrap_or(order[0]);
+    let oi = order
+        .iter()
+        .copied()
+        .find(|&i| !blocked(outer[i].0))
+        .unwrap_or(order[0]);
     let mut out = Vec::with_capacity(outer.len() + hole.len() + 2);
     out.extend_from_slice(&outer[..=oi]);
     for k in 0..=hole.len() {
@@ -890,8 +1056,11 @@ fn bridge(outer: Vec<(P2, u32)>, hole: &[(P2, u32)]) -> Vec<(P2, u32)> {
 /// within a few sampling steps of angle and follow the surface.
 fn ear_clip(mut poly: Vec<(P2, u32)>, narrow: bool) -> Vec<[(P2, u32); 3]> {
     let mut tris = Vec::new();
-    let cross2 = |a: P2, b: P2, c: P2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-    let inside = |p: P2, a: P2, b: P2, c: P2| cross2(a, b, p) >= 0.0 && cross2(b, c, p) >= 0.0 && cross2(c, a, p) >= 0.0;
+    let cross2 =
+        |a: P2, b: P2, c: P2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let inside = |p: P2, a: P2, b: P2, c: P2| {
+        cross2(a, b, p) >= 0.0 && cross2(b, c, p) >= 0.0 && cross2(c, a, p) >= 0.0
+    };
     let mut order: Vec<(f64, usize)> = Vec::new();
     while poly.len() > 3 {
         let n = poly.len();
@@ -913,18 +1082,30 @@ fn ear_clip(mut poly: Vec<(P2, u32)>, narrow: bool) -> Vec<[(P2, u32); 3]> {
         let is_ear = |i: usize| {
             let (a, b, c) = corner(i);
             !poly.iter().any(|p| {
-                p.1 != a.1 && p.1 != b.1 && p.1 != c.1 && p.0 != a.0 && p.0 != b.0 && p.0 != c.0 && inside(p.0, a.0, b.0, c.0)
+                p.1 != a.1
+                    && p.1 != b.1
+                    && p.1 != c.1
+                    && p.0 != a.0
+                    && p.0 != b.0
+                    && p.0 != c.0
+                    && inside(p.0, a.0, b.0, c.0)
             })
         };
         // No valid ear (bad input): cut the flattest corner anyway.
-        let i = order.iter().map(|&(_, i)| i).find(|&i| is_ear(i)).or(order.first().map(|o| o.1)).unwrap_or(0);
+        let i = order
+            .iter()
+            .map(|&(_, i)| i)
+            .find(|&i| is_ear(i))
+            .or(order.first().map(|o| o.1))
+            .unwrap_or(0);
         let (a, b, c) = corner(i);
         if a.1 != b.1 && b.1 != c.1 && a.1 != c.1 {
             tris.push([a, b, c]);
         }
         poly.remove(i);
     }
-    if poly.len() == 3 && poly[0].1 != poly[1].1 && poly[1].1 != poly[2].1 && poly[0].1 != poly[2].1 {
+    if poly.len() == 3 && poly[0].1 != poly[1].1 && poly[1].1 != poly[2].1 && poly[0].1 != poly[2].1
+    {
         tris.push([poly[0], poly[1], poly[2]]);
     }
     tris
@@ -936,14 +1117,20 @@ fn ear_clip(mut poly: Vec<(P2, u32)>, narrow: bool) -> Vec<[(P2, u32); 3]> {
 /// polylines, 19 = the Parasolid XT stream.
 pub fn cache_sections(record: &[u8]) -> Option<HashMap<u16, &[u8]>> {
     let end = record.len().min(0x80);
-    let base = (0x30..end.saturating_sub(6)).find(|&k| record[k..k + 6] == [0, 0, 0x5a, 0, 0, 0])?;
+    let base =
+        (0x30..end.saturating_sub(6)).find(|&k| record[k..k + 6] == [0, 0, 0x5a, 0, 0, 0])?;
     let rd = |o: usize| -> Option<(u16, usize)> {
         let b = record.get(o..o + 6)?;
-        Some((u16::from_le_bytes([b[0], b[1]]), u32::from_le_bytes([b[2], b[3], b[4], b[5]]) as usize))
+        Some((
+            u16::from_le_bytes([b[0], b[1]]),
+            u32::from_le_bytes([b[2], b[3], b[4], b[5]]) as usize,
+        ))
     };
     let total = rd(base.checked_sub(6)?)?.1;
-    let mut entries: Vec<(u16, usize)> =
-        (0..14).filter_map(|i| rd(base + 6 * i)).filter(|e| e.0 != 0xffff && e.1 >= 0x5a).collect();
+    let mut entries: Vec<(u16, usize)> = (0..14)
+        .filter_map(|i| rd(base + 6 * i))
+        .filter(|e| e.0 != 0xffff && e.1 >= 0x5a)
+        .collect();
     entries.sort_by_key(|e| e.1);
     let mut out = HashMap::new();
     for (k, &(tag, off)) in entries.iter().enumerate() {
@@ -957,8 +1144,12 @@ pub fn cache_sections(record: &[u8]) -> Option<HashMap<u16, &[u8]>> {
 
 /// Wireframe polylines of a solid cache record, in mm.
 pub fn cache_polylines(record: &[u8]) -> Vec<Vec<P3>> {
-    let Some(sec) = cache_sections(record) else { return Vec::new() };
-    let Some(vs) = sec.get(&0) else { return Vec::new() };
+    let Some(sec) = cache_sections(record) else {
+        return Vec::new();
+    };
+    let Some(vs) = sec.get(&0) else {
+        return Vec::new();
+    };
     let verts: Vec<P3> = vs
         .chunks_exact(24)
         .map(|c| {
@@ -999,8 +1190,12 @@ fn swept_surfaces(xt: &Xt, s: &Node, lo: f64, hi: f64) -> Option<Vec<crate::nurb
             .map(|c| {
                 // p = C(u) + t dir, and the curve's own extent along dir
                 // bounds C(u) . dir (convex hull of its control points).
-                let along = c.points.iter().map(|p| dot([p[0] / p[3], p[1] / p[3], p[2] / p[3]], dir));
-                let (cmin, cmax) = along.fold((f64::MAX, f64::MIN), |(a, b), t| (a.min(t), b.max(t)));
+                let along = c
+                    .points
+                    .iter()
+                    .map(|p| dot([p[0] / p[3], p[1] / p[3], p[2] / p[3]], dir));
+                let (cmin, cmax) =
+                    along.fold((f64::MAX, f64::MIN), |(a, b), t| (a.min(t), b.max(t)));
                 crate::nurbs::Surface::swept(c, dir, lo - cmax - 1.0, hi - cmin + 1.0)
             })
             .collect(),
@@ -1049,10 +1244,16 @@ pub fn surface_distance(xt: &Xt, face: u16, p: P3) -> Option<f64> {
             let rho = norm(sub(d, scale(a, h))) - r("major_radius")?;
             ((rho * rho + h * h).sqrt() - r("minor_radius")?).abs()
         }
-        OFFSET_SURF => offset_surfaces(xt, s)?.iter().map(|f| f.invert(p).1).fold(f64::MAX, f64::min),
+        OFFSET_SURF => offset_surfaces(xt, s)?
+            .iter()
+            .map(|f| f.invert(p).1)
+            .fold(f64::MAX, f64::min),
         SWEPT_SURF => {
             let t = dot(p, unit(s.vector("sweep")?));
-            swept_surfaces(xt, s, t, t)?.iter().map(|f| f.invert(p).1).fold(f64::MAX, f64::min)
+            swept_surfaces(xt, s, t, t)?
+                .iter()
+                .map(|f| f.invert(p).1)
+                .fold(f64::MAX, f64::min)
         }
         B_SURFACE => [true, false]
             .into_iter()
@@ -1068,14 +1269,24 @@ mod tests {
     use super::*;
 
     fn ring(pts: &[P2], first: u32) -> Vec<(P2, u32)> {
-        pts.iter().enumerate().map(|(i, &p)| (p, first + i as u32)).collect()
+        pts.iter()
+            .enumerate()
+            .map(|(i, &p)| (p, first + i as u32))
+            .collect()
     }
 
     #[test]
     fn refinement_keeps_face_edges_and_follows_the_surface() {
         // Half a cylinder (radius 10, height 20) given by its four corners only.
         let xt = Xt::default();
-        let mut b = Builder { xt: &xt, polylines: &[], used: Vec::new(), mesh: Mesh::default(), vertex_ids: HashMap::new(), edge_samples: HashMap::new() };
+        let mut b = Builder {
+            xt: &xt,
+            polylines: &[],
+            used: Vec::new(),
+            mesh: Mesh::default(),
+            vertex_ids: HashMap::new(),
+            edge_samples: HashMap::new(),
+        };
         let r = 10.0;
         let eval = move |q: P2| [r * (q[0] / r).cos(), r * (q[0] / r).sin(), q[1]];
         let corners: Vec<P2> = vec![[0.0, 0.0], [PI * r, 0.0], [PI * r, 20.0], [0.0, 20.0]];
@@ -1088,7 +1299,10 @@ mod tests {
         // The four face edges are still single edges between the corners.
         for k in 0..4u32 {
             let (a, c) = (k, (k + 1) % 4);
-            let n = tris.iter().filter(|t| (0..3).any(|i| t[i] == a && t[(i + 1) % 3] == c)).count();
+            let n = tris
+                .iter()
+                .filter(|t| (0..3).any(|i| t[i] == a && t[(i + 1) % 3] == c))
+                .count();
             assert_eq!(n, 1, "edge {a}-{c} in {tris:?}");
         }
     }
@@ -1117,7 +1331,8 @@ mod tests {
         assert_eq!(tris.len(), 2);
         let pts = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
         for t in tris {
-            let (a, b, c): (P2, P2, P2) = (pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]);
+            let (a, b, c): (P2, P2, P2) =
+                (pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]);
             assert!((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0.0);
         }
     }
@@ -1132,7 +1347,10 @@ mod tests {
         assert_eq!(tris.len(), 8);
         // A strip: every triangle spans one step of the ring, joining both rings.
         for t in &tris {
-            assert!(t.iter().any(|&i| i < 4) && t.iter().any(|&i| i >= 4), "{tris:?}");
+            assert!(
+                t.iter().any(|&i| i < 4) && t.iter().any(|&i| i >= 4),
+                "{tris:?}"
+            );
         }
     }
 }

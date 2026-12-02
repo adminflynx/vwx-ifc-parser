@@ -33,18 +33,37 @@ pub struct Units {
 ///
 /// `prefix` starts at file offset 0x94 as [`crate::Container::prefix`].
 pub fn units(prefix: &[u8], format_revision: u32) -> Option<Units> {
-    let b = if format_revision >= crate::geometry::REVISION_2021 { 0x118 } else { 0x10C };
-    let f = |o: usize| prefix.get(b + o..b + o + 8).map(|x| f64::from_le_bytes(x.try_into().unwrap()));
+    let b = if format_revision >= crate::geometry::REVISION_2021 {
+        0x118
+    } else {
+        0x10C
+    };
+    let f = |o: usize| {
+        prefix
+            .get(b + o..b + o + 8)
+            .map(|x| f64::from_le_bytes(x.try_into().unwrap()))
+    };
     let text = |from: usize, len: usize| -> Option<String> {
-        let units: Vec<u16> = crate::utf16le_units(prefix.get(b + from..b + from + len)?).into_iter().take_while(|&u| u != 0).collect();
-        String::from_utf16(&units).ok().filter(|s| !s.is_empty() && s.chars().all(|c| !c.is_control()))
+        let units: Vec<u16> = crate::utf16le_units(prefix.get(b + from..b + from + len)?)
+            .into_iter()
+            .take_while(|&u| u != 0)
+            .collect();
+        String::from_utf16(&units)
+            .ok()
+            .filter(|s| !s.is_empty() && s.chars().all(|c| !c.is_control()))
     };
     let (per_inch, area, volume) = (f(0)?, f(8)?, f(0x10)?);
     let sane = |v: f64| v.is_finite() && v > 0.0 && v < 1e4;
     if !(sane(per_inch) && sane(area) && sane(volume)) {
         return None;
     }
-    Some(Units { per_inch, area, volume, name: text(0x1A, 42)?, mark: text(0x44, 16)? })
+    Some(Units {
+        per_inch,
+        area,
+        volume,
+        name: text(0x1A, 42)?,
+        mark: text(0x44, 16)?,
+    })
 }
 
 /// Aux record FourCC of the geo-referencing block, stored reversed.
@@ -71,7 +90,9 @@ pub fn georeference(recs: &[RawRecord<'_>]) -> Option<Georeference> {
     while o + 4 <= end {
         let l = u32::from_le_bytes(d[o..o + 4].try_into().unwrap()) as usize;
         // The group ends with a few bytes that are not a value.
-        let Some(v) = d.get(o + 4..o + 4 + l).filter(|_| o + 4 + l <= end) else { break };
+        let Some(v) = d.get(o + 4..o + 4 + l).filter(|_| o + 4 + l <= end) else {
+            break;
+        };
         values.push(value(v));
         o += 4 + l;
     }
@@ -80,8 +101,22 @@ pub fn georeference(recs: &[RawRecord<'_>]) -> Option<Georeference> {
         _ => None,
     };
     let texts: Vec<String> = r.utf16_strings(3);
-    let wkt = ["PROJCS[", "GEOGCS[", "COMPD_CS[", "PROJCRS[", "GEOGCRS[", "COMPOUNDCRS["].iter().find_map(|k| utf16_from(d, k)).map(|w| w.trim_end().to_string());
-    let crs_name = texts.iter().map(|s| s.trim_start_matches('\u{feff}')).find(|s| s.contains('/') && !s.contains('[')).map(str::to_string);
+    let wkt = [
+        "PROJCS[",
+        "GEOGCS[",
+        "COMPD_CS[",
+        "PROJCRS[",
+        "GEOGCRS[",
+        "COMPOUNDCRS[",
+    ]
+    .iter()
+    .find_map(|k| utf16_from(d, k))
+    .map(|w| w.trim_end().to_string());
+    let crs_name = texts
+        .iter()
+        .map(|s| s.trim_start_matches('\u{feff}'))
+        .find(|s| s.contains('/') && !s.contains('['))
+        .map(str::to_string);
     let (latitude, longitude) = (num(1), num(2));
     if latitude.is_none() && wkt.is_none() {
         return None;
@@ -119,7 +154,11 @@ fn value(v: &[u8]) -> Value {
 fn utf16_from(d: &[u8], head: &str) -> Option<String> {
     let head: Vec<u8> = head.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let at = d.windows(head.len()).position(|w| w == head.as_slice())?;
-    let units: Vec<u16> = d[at..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+    let units: Vec<u16> = d[at..]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&u| u != 0)
+        .collect();
     String::from_utf16(&units).ok()
 }
 
@@ -127,7 +166,12 @@ fn utf16_from(d: &[u8], head: &str) -> Option<String> {
 /// outermost coordinate system.
 fn epsg(wkt: &str) -> Option<u32> {
     let i = wkt.rfind("\"EPSG\"")?;
-    wkt[i + 6..].trim_start_matches([',', ' ', '"']).split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+    wkt[i + 6..]
+        .trim_start_matches([',', ' ', '"'])
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// Aux record FourCC of the IFC Data Manager's custom property sets.
@@ -142,8 +186,15 @@ const CUSTOM_PSETS_FOURCC: &[u8; 4] = b"TSPC";
 ///     <Field name="BurglarResistant"><DataType>IfcBoolean</DataType><Unit>0</Unit></Field>
 /// ```
 pub fn custom_property_sets(recs: &[RawRecord<'_>]) -> Vec<CustomPropertySet> {
-    let Some(r) = recs.iter().find(|r| r.fourcc() == Some(*CUSTOM_PSETS_FOURCC)) else { return Vec::new() };
-    let Some(xml) = utf16_from(r.data, "<") else { return Vec::new() };
+    let Some(r) = recs
+        .iter()
+        .find(|r| r.fourcc() == Some(*CUSTOM_PSETS_FOURCC))
+    else {
+        return Vec::new();
+    };
+    let Some(xml) = utf16_from(r.data, "<") else {
+        return Vec::new();
+    };
     parse_custom_psets(&xml)
 }
 
@@ -151,7 +202,9 @@ fn parse_custom_psets(xml: &str) -> Vec<CustomPropertySet> {
     let mut out = Vec::new();
     for set in xml.split("<CustomPSet ").skip(1) {
         let head = &set[..set.find('>').unwrap_or(set.len())];
-        let Some(name) = attr(head, "name") else { continue };
+        let Some(name) = attr(head, "name") else {
+            continue;
+        };
         let body = &set[..set.find("</CustomPSet>").unwrap_or(set.len())];
         let properties = body
             .split("<Field ")
@@ -165,7 +218,11 @@ fn parse_custom_psets(xml: &str) -> Vec<CustomPropertySet> {
                 })
             })
             .collect();
-        out.push(CustomPropertySet { name, enabled: attr(head, "enabled").as_deref() != Some("false"), properties });
+        out.push(CustomPropertySet {
+            name,
+            enabled: attr(head, "enabled").as_deref() != Some("false"),
+            properties,
+        });
     }
     out
 }
@@ -202,7 +259,9 @@ fn unescape(s: &str) -> String {
             "gt" => Some('>'),
             "quot" => Some('"'),
             "apos" => Some('\''),
-            e if e.starts_with("#x") => u32::from_str_radix(&e[2..], 16).ok().and_then(char::from_u32),
+            e if e.starts_with("#x") => u32::from_str_radix(&e[2..], 16)
+                .ok()
+                .and_then(char::from_u32),
             e if e.starts_with('#') => e[1..].parse().ok().and_then(char::from_u32),
             _ => None,
         };
@@ -223,8 +282,21 @@ mod tests {
         let xml = "<?xml version=\"1.0\"?>\n<CustomPSetsData>\n  <CustomPSets version=\"1\">\n    <CustomPSet enabled=\"true\" name=\"A&amp;B\">\n      <Field name=\"IssueDate&#x9;\">\n        <DataType>IfcText</DataType>\n        <Unit>0</Unit>\n      </Field>\n      <Field name=\"Safe\"><DataType>IfcBoolean</DataType><Unit>0</Unit></Field>\n    </CustomPSet>\n    <CustomPSet enabled=\"false\" name=\"Off\">\n    </CustomPSet>\n  </CustomPSets>\n</CustomPSetsData>";
         let sets = parse_custom_psets(xml);
         assert_eq!(sets.len(), 2);
-        assert_eq!((sets[0].name.as_str(), sets[0].enabled, sets[0].properties.len()), ("A&B", true, 2));
-        assert_eq!((sets[0].properties[0].name.as_str(), sets[0].properties[0].data_type.as_str()), ("IssueDate\t", "IfcText"));
+        assert_eq!(
+            (
+                sets[0].name.as_str(),
+                sets[0].enabled,
+                sets[0].properties.len()
+            ),
+            ("A&B", true, 2)
+        );
+        assert_eq!(
+            (
+                sets[0].properties[0].name.as_str(),
+                sets[0].properties[0].data_type.as_str()
+            ),
+            ("IssueDate\t", "IfcText")
+        );
         assert_eq!(sets[0].properties[1].unit.as_deref(), Some("0"));
         assert!(!sets[1].enabled && sets[1].properties.is_empty());
     }
@@ -247,7 +319,10 @@ mod tests {
             p
         };
         let u = units(&block(0x118, 25.4, "Millimeters", "mm"), 0x9e0).unwrap();
-        assert_eq!((u.per_inch, u.name.as_str(), u.mark.as_str()), (25.4, "Millimeters", "mm"));
+        assert_eq!(
+            (u.per_inch, u.name.as_str(), u.mark.as_str()),
+            (25.4, "Millimeters", "mm")
+        );
         let u = units(&block(0x10C, 1.0, "Feet & Inches", "\""), 0x9c0).unwrap();
         assert_eq!((u.per_inch, u.mark.as_str()), (1.0, "\""));
         assert!(units(&block(0x10C, 25.4, "Millimeters", "mm"), 0x9e0).is_none());

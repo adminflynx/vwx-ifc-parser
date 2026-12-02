@@ -98,7 +98,10 @@ impl FieldType {
 
     /// True when the value is a length (stored in mm in the model).
     pub fn is_length(self) -> bool {
-        matches!(self, FieldType::CoordDisp | FieldType::CoordLocX | FieldType::CoordLocY)
+        matches!(
+            self,
+            FieldType::CoordDisp | FieldType::CoordLocX | FieldType::CoordLocY
+        )
     }
 }
 
@@ -115,6 +118,9 @@ mod tests {
 
     #[test]
     fn serialises_by_name() {
-        assert_eq!(serde_json::to_string(&FieldType::CoordDisp).unwrap(), "\"coord_disp\"");
+        assert_eq!(
+            serde_json::to_string(&FieldType::CoordDisp).unwrap(),
+            "\"coord_disp\""
+        );
     }
 }

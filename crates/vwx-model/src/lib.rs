@@ -15,9 +15,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod field_type;
 mod object_type;
 mod path;
-mod field_type;
 
 pub use field_type::FieldType;
 pub use object_type::ObjectType;
@@ -53,6 +53,9 @@ pub struct Document {
     pub custom_property_sets: Vec<CustomPropertySet>,
     #[serde(default)]
     pub objects: Vec<Object>,
+    /// Viewports placed on sheet layers (drawings ready to print).
+    #[serde(default)]
+    pub viewports: Vec<Viewport>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -145,6 +148,54 @@ pub struct Story {
     pub elevation: f64,
     #[serde(default)]
     pub suffix: Option<String>,
+}
+
+/// A viewport: a scaled, cropped view of the design layers placed on a
+/// sheet layer, as it would be printed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Viewport {
+    /// Object UUID of the viewport.
+    pub id: String,
+    /// Viewport name (the drawing title shown by its drawing label).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Drawing number on its sheet.
+    #[serde(default)]
+    pub drawing_number: Option<String>,
+    /// Sheet layer the viewport is placed on.
+    #[serde(default)]
+    pub sheet_layer: Option<String>,
+    /// Scale denominator, e.g. 50.0 for 1:50.
+    #[serde(default)]
+    pub scale: Option<f64>,
+    /// Box on the sheet in paper millimetres `[x_min, y_min, x_max, y_max]`
+    /// (sheet origin at the page centre). It includes the drawing label.
+    #[serde(default)]
+    pub paper_box: Option<[f64; 4]>,
+    /// View rotation, row-major 3x3 (identity = top/plan view).
+    pub view: [f64; 9],
+    /// Object holding the crop outline, in design-layer coordinates.
+    #[serde(default)]
+    pub crop: Option<String>,
+    /// Annotation objects drawn on the viewport (drawing label, notes,
+    /// dimensions), in paper coordinates.
+    #[serde(default)]
+    pub annotations: Vec<String>,
+    /// Layers shown by the viewport, with their visibility in it.
+    #[serde(default)]
+    pub layers: Vec<VisibilityOverride>,
+    /// Class visibility inside the viewport.
+    #[serde(default)]
+    pub classes: Vec<VisibilityOverride>,
+}
+
+/// Visibility of a layer or class inside a viewport.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VisibilityOverride {
+    pub name: String,
+    pub visible: bool,
+    #[serde(default)]
+    pub grayed: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -394,7 +445,8 @@ impl Transform {
         let mut m = [[0.0; 4]; 3];
         for r in 0..3 {
             for c in 0..4 {
-                m[r][c] = (0..3).map(|k| a[r][k] * b[k][c]).sum::<f64>() + if c == 3 { a[r][3] } else { 0.0 };
+                m[r][c] = (0..3).map(|k| a[r][k] * b[k][c]).sum::<f64>()
+                    + if c == 3 { a[r][3] } else { 0.0 };
             }
         }
         Transform { matrix: m }
@@ -407,29 +459,63 @@ impl Transform {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Geometry {
-    Line { start: [f64; 3], end: [f64; 3] },
-    Polyline { points: Vec<[f64; 3]>, closed: bool },
+    Line {
+        start: [f64; 3],
+        end: [f64; 3],
+    },
+    Polyline {
+        points: Vec<[f64; 3]>,
+        closed: bool,
+    },
     /// Polyline with curve vertices, as Vectorworks stores it. `points` is
     /// its tessellation ([`tessellate`]) for consumers that need segments.
-    Path { vertices: Vec<PathVertex>, closed: bool, points: Vec<[f64; 3]> },
-    Arc { center: [f64; 3], radius: f64, start_deg: f64, sweep_deg: f64 },
-    Extrusion { profile: Vec<[f64; 2]>, #[serde(default)] holes: Vec<Vec<[f64; 2]>>, depth: f64 },
+    Path {
+        vertices: Vec<PathVertex>,
+        closed: bool,
+        points: Vec<[f64; 3]>,
+    },
+    Arc {
+        center: [f64; 3],
+        radius: f64,
+        start_deg: f64,
+        sweep_deg: f64,
+    },
+    Extrusion {
+        profile: Vec<[f64; 2]>,
+        #[serde(default)]
+        holes: Vec<Vec<[f64; 2]>>,
+        depth: f64,
+    },
     /// Polygon mesh (`faces` index `vertices`). Also the evaluated body of
     /// solids, walls, plug-ins and NURBS surfaces, triangulated from their
     /// Parasolid cache; it sits after any parametric representation.
-    Mesh { vertices: Vec<[f64; 3]>, faces: Vec<Vec<u32>> },
+    Mesh {
+        vertices: Vec<[f64; 3]>,
+        faces: Vec<Vec<u32>>,
+    },
     /// CSG solid (type 84): `operation` applied to the child objects listed in
     /// `operands`, in order (the first is the base of a difference). Operands
     /// keep their own geometry and transform, relative to this object, and
     /// should not be exported on their own (`IfcBooleanResult`).
-    Boolean { operation: BooleanOp, operands: Vec<String> },
+    Boolean {
+        operation: BooleanOp,
+        operands: Vec<String>,
+    },
     /// Sweep (type 34): the profiles revolved about the local y axis through
     /// the origin, from `start_deg` over `angle_deg`, rising `pitch` along the
     /// axis per turn (0 for a plain revolution: `IfcRevolvedAreaSolid` with
     /// axis (0, 1, 0) for a closed profile).
-    Revolution { profiles: Vec<Profile2D>, start_deg: f64, angle_deg: f64, #[serde(default)] pitch: f64 },
+    Revolution {
+        profiles: Vec<Profile2D>,
+        start_deg: f64,
+        angle_deg: f64,
+        #[serde(default)]
+        pitch: f64,
+    },
     /// 2D or 3D locus (types 17 and 9).
-    Point { position: [f64; 3] },
+    Point {
+        position: [f64; 3],
+    },
     /// Text block (type 10). `position` is the anchor named by the two
     /// alignments; `angle_deg` is counter-clockwise from the x axis; lines are
     /// separated by `\n`. `size_pt` is the font size in points (paper size).
@@ -499,7 +585,10 @@ impl Document {
     pub fn from_json(text: &str) -> Result<Self, ModelError> {
         let doc: Document = serde_json::from_str(text)?;
         if doc.schema_version != SCHEMA_VERSION {
-            return Err(ModelError::SchemaVersion { found: doc.schema_version, expected: SCHEMA_VERSION });
+            return Err(ModelError::SchemaVersion {
+                found: doc.schema_version,
+                expected: SCHEMA_VERSION,
+            });
         }
         Ok(doc)
     }
@@ -534,7 +623,9 @@ impl Document {
 
     /// Objects whose layer is `layer`.
     pub fn objects_on_layer<'a>(&'a self, layer: &'a str) -> impl Iterator<Item = &'a Object> + 'a {
-        self.objects.iter().filter(move |o| o.layer.as_deref() == Some(layer))
+        self.objects
+            .iter()
+            .filter(move |o| o.layer.as_deref() == Some(layer))
     }
 }
 
@@ -562,9 +653,15 @@ mod tests {
         let doc = Document::from_json(SAMPLE).unwrap();
         let wall = doc.object("A1").unwrap();
         assert_eq!(wall.object_type(), ObjectType::Wall);
-        assert_eq!(wall.ifc.as_ref().unwrap().property_sets[0].properties["IsExternal"], Value::Bool(true));
+        assert_eq!(
+            wall.ifc.as_ref().unwrap().property_sets[0].properties["IsExternal"],
+            Value::Bool(true)
+        );
         assert_eq!(wall.records[0].values["Costo"], Value::Real(12.5));
-        assert_eq!(doc.classes[0].segments().collect::<Vec<_>>(), ["Muros", "Exteriores"]);
+        assert_eq!(
+            doc.classes[0].segments().collect::<Vec<_>>(),
+            ["Muros", "Exteriores"]
+        );
         assert_eq!(doc.objects_on_layer("Diseño-1").count(), 1);
         // Round trip
         assert_eq!(Document::from_json(&doc.to_json_pretty()).unwrap(), doc);
@@ -573,7 +670,10 @@ mod tests {
     #[test]
     fn rejects_other_schema_version() {
         let text = SAMPLE.replace("\"schema_version\": 1", "\"schema_version\": 99");
-        assert!(matches!(Document::from_json(&text), Err(ModelError::SchemaVersion { found: 99, .. })));
+        assert!(matches!(
+            Document::from_json(&text),
+            Err(ModelError::SchemaVersion { found: 99, .. })
+        ));
     }
 
     #[test]
@@ -590,8 +690,20 @@ mod transform_tests {
 
     #[test]
     fn compose_applies_inner_first() {
-        let rot = Transform { matrix: [[0.0, -1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] };
-        let shift = Transform { matrix: [[1.0, 0.0, 0.0, 10.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] };
+        let rot = Transform {
+            matrix: [
+                [0.0, -1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+        };
+        let shift = Transform {
+            matrix: [
+                [1.0, 0.0, 0.0, 10.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+        };
         let p = [1.0, 0.0, 0.0];
         assert_eq!(rot.compose(&shift).apply(p), rot.apply(shift.apply(p)));
         assert_eq!(rot.compose(&shift).apply(p), [0.0, 11.0, 0.0]);

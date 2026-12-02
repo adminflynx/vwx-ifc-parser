@@ -58,7 +58,10 @@ impl Container {
     pub fn parse(bytes: &[u8]) -> Result<Self, ContainerError> {
         let header = Header::parse(bytes)?;
         if header.declared_size as usize != bytes.len() {
-            return Err(ContainerError::SizeMismatch { declared: header.declared_size, actual: bytes.len() });
+            return Err(ContainerError::SizeMismatch {
+                declared: header.declared_size,
+                actual: bytes.len(),
+            });
         }
         let body_offset = PREFIX_OFFSET + header.format_revision as usize;
         if body_offset > bytes.len() {
@@ -157,7 +160,14 @@ mod tests {
             let c = Container::parse(&file).unwrap();
             assert_eq!(c.body, body);
             assert_eq!(c.body_offset, 0x94 + 0x9e0);
-            assert_eq!(c.encoding, if snappy { BodyEncoding::Snappy } else { BodyEncoding::Raw });
+            assert_eq!(
+                c.encoding,
+                if snappy {
+                    BodyEncoding::Snappy
+                } else {
+                    BodyEncoding::Raw
+                }
+            );
         }
     }
 
@@ -173,6 +183,9 @@ mod tests {
     fn rejects_truncated_file() {
         let mut file = build_file(0x9e0, b"abc", false);
         file.pop();
-        assert!(matches!(Container::parse(&file), Err(ContainerError::SizeMismatch { .. })));
+        assert!(matches!(
+            Container::parse(&file),
+            Err(ContainerError::SizeMismatch { .. })
+        ));
     }
 }

@@ -74,7 +74,8 @@ impl Header {
         if bytes.len() < HEADER_LEN {
             return Err(HeaderError::TooShort(bytes.len()));
         }
-        let id_ok = bytes[SIGNATURE_OFFSET..].starts_with(b"VW") || bytes[SIGNATURE_OFFSET..].starts_with(b"VectorWorks");
+        let id_ok = bytes[SIGNATURE_OFFSET..].starts_with(b"VW")
+            || bytes[SIGNATURE_OFFSET..].starts_with(b"VectorWorks");
         if !id_ok || !bytes[0x3A..].starts_with(b"VectorWorks\0") {
             return Err(HeaderError::NoSignature);
         }
@@ -82,16 +83,25 @@ impl Header {
         let format_revision = be32(bytes, 0);
         let le = u32::from_le_bytes(bytes[0x94..0x98].try_into().unwrap());
         if le != format_revision {
-            return Err(HeaderError::RevisionMismatch { be: format_revision, le });
+            return Err(HeaderError::RevisionMismatch {
+                be: format_revision,
+                le,
+            });
         }
 
         let id_len = u16::from_be_bytes([bytes[0x0C], bytes[0x0D]]) as usize;
         let id_end = (SIGNATURE_OFFSET + id_len).min(0x36);
-        let mut parts = bytes[SIGNATURE_OFFSET..id_end].split(|&c| c == 0).filter(|p| !p.is_empty());
+        let mut parts = bytes[SIGNATURE_OFFSET..id_end]
+            .split(|&c| c == 0)
+            .filter(|p| !p.is_empty());
         let version_text = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
-        let licence_code = parts.next().map(|p| String::from_utf8_lossy(p).into_owned());
+        let licence_code = parts
+            .next()
+            .map(|p| String::from_utf8_lossy(p).into_owned());
 
-        let mut versions = version_text.split(' ').filter_map(|w| w.strip_prefix("VW").map(str::to_string));
+        let mut versions = version_text
+            .split(' ')
+            .filter_map(|w| w.strip_prefix("VW").map(str::to_string));
         let (created_with, saved_with) = (versions.next(), versions.next());
 
         let _build_text = cstr(&bytes[0x62..0x8C]);
@@ -140,7 +150,10 @@ mod tests {
                    00000000000000000000000000000030\
                    00010000e0090000";
         let clean: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
-        (0..clean.len()).step_by(2).map(|i| u8::from_str_radix(&clean[i..i + 2], 16).unwrap()).collect()
+        (0..clean.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&clean[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     #[test]
@@ -168,6 +181,9 @@ mod tests {
         assert_eq!(Header::parse(&b), Err(HeaderError::NoSignature));
         let mut b = sample();
         b[0x94] = 0;
-        assert!(matches!(Header::parse(&b), Err(HeaderError::RevisionMismatch { .. })));
+        assert!(matches!(
+            Header::parse(&b),
+            Err(HeaderError::RevisionMismatch { .. })
+        ));
     }
 }

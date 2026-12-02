@@ -57,8 +57,16 @@ pub fn strings(bytes: &[u8], min_len: usize) -> Vec<FoundString> {
             let mut i = parity;
             while i + 1 < bytes.len() + 2 {
                 let unit = if i + 1 < bytes.len() {
-                    let (lo, hi) = if le { (bytes[i], bytes[i + 1]) } else { (bytes[i + 1], bytes[i]) };
-                    if hi == 0 && printable(lo) { Some(lo as char) } else { None }
+                    let (lo, hi) = if le {
+                        (bytes[i], bytes[i + 1])
+                    } else {
+                        (bytes[i + 1], bytes[i])
+                    };
+                    if hi == 0 && printable(lo) {
+                        Some(lo as char)
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 };
@@ -70,7 +78,11 @@ pub fn strings(bytes: &[u8], min_len: usize) -> Vec<FoundString> {
                     None => {
                         if let Some(s) = run_start.take() {
                             if text.chars().count() >= min_len {
-                                out.push(FoundString { offset: s, encoding, text: std::mem::take(&mut text) });
+                                out.push(FoundString {
+                                    offset: s,
+                                    encoding,
+                                    text: std::mem::take(&mut text),
+                                });
                             }
                         }
                         text.clear();
@@ -109,7 +121,10 @@ pub struct CompressedStream {
 const MIN_INFLATED: usize = 16;
 
 fn is_zlib_header(a: u8, b: u8) -> bool {
-    a & 0x0F == 8 && (a >> 4) <= 7 && ((a as u16) << 8 | b as u16).is_multiple_of(31) && b & 0x20 == 0
+    a & 0x0F == 8
+        && (a >> 4) <= 7
+        && ((a as u16) << 8 | b as u16).is_multiple_of(31)
+        && b & 0x20 == 0
 }
 
 /// Every place where a zlib or gzip stream inflates cleanly, plus ZIP headers.
@@ -214,7 +229,10 @@ pub fn find_f64(bytes: &[u8], value: f64, epsilon: f64) -> Vec<(usize, bool)> {
     let mut out = Vec::new();
     for i in 0..bytes.len().saturating_sub(7) {
         let raw: [u8; 8] = bytes[i..i + 8].try_into().unwrap();
-        for (le, v) in [(true, f64::from_le_bytes(raw)), (false, f64::from_be_bytes(raw))] {
+        for (le, v) in [
+            (true, f64::from_le_bytes(raw)),
+            (false, f64::from_be_bytes(raw)),
+        ] {
             if (v - value).abs() <= epsilon {
                 out.push((i, le));
             }
@@ -237,8 +255,12 @@ mod tests {
         }
         data.extend_from_slice(&[0xFF, 0xFF]);
         let found = strings(&data, 4);
-        assert!(found.iter().any(|s| s.text == "Hello world" && s.offset == 2 && s.encoding == Encoding::Ascii));
-        assert!(found.iter().any(|s| s.text == "Muro" && s.encoding == Encoding::Utf16Le));
+        assert!(found
+            .iter()
+            .any(|s| s.text == "Hello world" && s.offset == 2 && s.encoding == Encoding::Ascii));
+        assert!(found
+            .iter()
+            .any(|s| s.text == "Muro" && s.encoding == Encoding::Utf16Le));
     }
 
     #[test]
@@ -253,7 +275,10 @@ mod tests {
         file.extend_from_slice(&[0u8; 50]);
 
         let streams = compressed_streams(&file);
-        let s = streams.iter().find(|s| s.kind == StreamKind::Zlib).expect("stream found");
+        let s = streams
+            .iter()
+            .find(|s| s.kind == StreamKind::Zlib)
+            .expect("stream found");
         assert_eq!(s.offset, 100);
         assert_eq!(s.compressed_len, z.len());
         assert_eq!(s.data, payload);

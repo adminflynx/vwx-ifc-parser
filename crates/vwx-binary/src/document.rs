@@ -11,16 +11,24 @@ use crate::record::{records, RawRecord, RecordError};
 use crate::recordfmt::{pset_properties, Format};
 use std::collections::BTreeMap;
 use vwx_model::{
-    Class, Document, Geometry, IfcData, Story, SymbolDefinition, Layer, LayerKind, Object, ObjectType, PropertySet, Record, RecordFormat, SourceInfo, Value,
-    SCHEMA_VERSION,
+    Class, Document, Geometry, IfcData, Layer, LayerKind, Object, ObjectType, PropertySet, Record,
+    RecordFormat, SourceInfo, Story, SymbolDefinition, Value, SCHEMA_VERSION,
 };
 
 /// Adds a decoded record to an object. Data Manager records become IFC data:
 /// `NNA_Pset_*` (and other `NNA_*` records with `prmN_*` fields) are property
 /// sets, `NNA_Ifc<Entity>` / `NNA_TIfc<Entity>` give the IFC entity.
-fn attach_record(obj: &mut Object, format: &str, plugin_parameters: bool, values: Vec<(String, Value)>) {
+fn attach_record(
+    obj: &mut Object,
+    format: &str,
+    plugin_parameters: bool,
+    values: Vec<(String, Value)>,
+) {
     if let Some(rest) = format.strip_prefix("NNA_") {
-        let entity = rest.strip_prefix('T').filter(|e| e.starts_with("Ifc")).or(rest.strip_prefix("Ifc").map(|_| rest));
+        let entity = rest
+            .strip_prefix('T')
+            .filter(|e| e.starts_with("Ifc"))
+            .or(rest.strip_prefix("Ifc").map(|_| rest));
         let has_params = values.iter().any(|(n, _)| n.starts_with("prm"));
         if let Some(entity) = entity.filter(|e| e.starts_with("Ifc")) {
             let ifc = obj.ifc.get_or_insert_with(|| IfcData {
@@ -37,7 +45,10 @@ fn attach_record(obj: &mut Object, format: &str, plugin_parameters: bool, values
             if has_params {
                 let props = pset_properties(&values);
                 if !props.is_empty() {
-                    ifc.property_sets.push(PropertySet { name: format!("{entity} attributes"), properties: props.into_iter().collect() });
+                    ifc.property_sets.push(PropertySet {
+                        name: format!("{entity} attributes"),
+                        properties: props.into_iter().collect(),
+                    });
                 }
             }
             return;
@@ -49,7 +60,10 @@ fn attach_record(obj: &mut Object, format: &str, plugin_parameters: bool, values
                 global_id: None,
                 property_sets: Vec::new(),
             });
-            ifc.property_sets.push(PropertySet { name: rest.to_string(), properties: pset_properties(&values).into_iter().collect() });
+            ifc.property_sets.push(PropertySet {
+                name: rest.to_string(),
+                properties: pset_properties(&values).into_iter().collect(),
+            });
             return;
         }
     }
@@ -60,9 +74,11 @@ fn attach_record(obj: &mut Object, format: &str, plugin_parameters: bool, values
         obj.parameters = values.into_iter().collect();
         return;
     }
-    obj.records.push(Record { format: format.to_string(), values: values.into_iter().collect() });
+    obj.records.push(Record {
+        format: format.to_string(),
+        values: values.into_iter().collect(),
+    });
 }
-
 
 /// Layer elevation, default wall height and scale.
 ///
@@ -81,7 +97,9 @@ fn attach_record(obj: &mut Object, format: &str, plugin_parameters: bool, values
 fn layer_levels(r: &RawRecord<'_>) -> (f64, f64, Option<f64>, LayerKind) {
     let d = r.data;
     let f = |o: usize| {
-        d.get(o..o + 8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).filter(|v| *v == 0.0 || (v.is_normal() && v.abs() < 1e7))
+        d.get(o..o + 8)
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+            .filter(|v| *v == 0.0 || (v.is_normal() && v.abs() < 1e7))
     };
     let one = |o: usize| d.get(o..o + 2) == Some(&[1, 0][..]);
     let Some(x) = [0x1FC + 34, 0x1FC + 36, 0x1FC + 18, 0x1F0 + 18]
@@ -91,11 +109,24 @@ fn layer_levels(r: &RawRecord<'_>) -> (f64, f64, Option<f64>, LayerKind) {
         return (0.0, 0.0, None, LayerKind::Design);
     };
     let scale = f(x + 0x6C);
-    let kind = if d.get(x + 0x2E..x + 0x30) == Some(&[2, 0][..]) { LayerKind::Sheet } else { LayerKind::Design };
+    let kind = if d.get(x + 0x2E..x + 0x30) == Some(&[2, 0][..]) {
+        LayerKind::Sheet
+    } else {
+        LayerKind::Design
+    };
     // VW2025's 36-byte block has the two values 2 bytes earlier relative
     // to X (both versions keep them at 0x20E and 0x216).
-    let (e, w) = if x == 0x1FC + 36 { (x - 0x12, x - 0x0A) } else { (x - 0x10, x - 8) };
-    (f(e).unwrap_or(0.0), f(w).filter(|v| *v >= 0.0).unwrap_or(0.0), scale, kind)
+    let (e, w) = if x == 0x1FC + 36 {
+        (x - 0x12, x - 0x0A)
+    } else {
+        (x - 0x10, x - 8)
+    };
+    (
+        f(e).unwrap_or(0.0),
+        f(w).filter(|v| *v >= 0.0).unwrap_or(0.0),
+        scale,
+        kind,
+    )
 }
 
 /// Visibility of a layer (31) or class (94), i16 as VectorScript's
@@ -129,7 +160,14 @@ pub fn object_uuid(r: &RawRecord<'_>) -> Option<String> {
         return None;
     }
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    Some(format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]))
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    ))
 }
 
 /// Symbol instances (type 15) name their definition by its name-table
@@ -138,8 +176,14 @@ fn symbol_ref(r: &RawRecord<'_>, rev: u32) -> Option<u32> {
     if r.type_code != crate::geometry::SYMBOL_INSTANCE {
         return None;
     }
-    let at = if rev >= crate::geometry::REVISION_2021 { 0x8E } else { 0x82 };
-    r.data.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+    let at = if rev >= crate::geometry::REVISION_2021 {
+        0x8E
+    } else {
+        0x82
+    };
+    r.data
+        .get(at..at + 4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
 }
 
 /// Record type that owns the list of plug-in parameter formats.
@@ -152,7 +196,10 @@ fn is_end_marker(r: &RawRecord<'_>) -> bool {
 
 /// Owner (container) reference stored by every record at 0x26.
 pub fn owner_ref(r: &RawRecord<'_>) -> u64 {
-    r.data.get(0x26..0x2E).map(|b| u64::from_le_bytes(b.try_into().unwrap())).unwrap_or(0)
+    r.data
+        .get(0x26..0x2E)
+        .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+        .unwrap_or(0)
 }
 
 /// Name index stored at 0x1A.
@@ -224,7 +271,10 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
         schema_version: SCHEMA_VERSION,
         source: SourceInfo {
             file_name,
-            vectorworks_version: Some(format!("{}.{}.{}", h.app_version.0, h.app_version.1, h.app_version.2)),
+            vectorworks_version: Some(format!(
+                "{}.{}.{}",
+                h.app_version.0, h.app_version.1, h.app_version.2
+            )),
             display_unit: units.as_ref().map(|u| u.mark.clone()),
             display_unit_name: units.as_ref().map(|u| u.name.clone()),
             units_per_inch: units.as_ref().map(|u| u.per_inch),
@@ -240,13 +290,22 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
         styles: Vec::new(),
         custom_property_sets: crate::settings::custom_property_sets(&recs),
         objects: Vec::new(),
+        viewports: Vec::new(),
     };
 
-    let name_of = |r: &RawRecord<'_>| names.get(name_index(r)).map(str::to_string).or_else(|| trailing_name(r));
+    let name_of = |r: &RawRecord<'_>| {
+        names
+            .get(name_index(r))
+            .map(str::to_string)
+            .or_else(|| trailing_name(r))
+    };
 
     // Record formats first: records can appear before their format.
-    let formats: BTreeMap<u32, Format> =
-        recs.iter().filter_map(Format::parse).map(|f| (f.index, f)).collect();
+    let formats: BTreeMap<u32, Format> = recs
+        .iter()
+        .filter_map(Format::parse)
+        .map(|f| (f.index, f))
+        .collect();
     let format_payload = formats.values().next().map(|f| f.payload);
 
     let parent = parents(&recs);
@@ -256,7 +315,10 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
     let plugin_formats: std::collections::BTreeSet<u32> = recs
         .iter()
         .enumerate()
-        .filter(|(i, r)| r.type_code == crate::recordfmt::RECORD_FORMAT_TYPE && parent[*i].is_some_and(|p| recs[p].type_code == PLUGIN_FORMAT_LIST))
+        .filter(|(i, r)| {
+            r.type_code == crate::recordfmt::RECORD_FORMAT_TYPE
+                && parent[*i].is_some_and(|p| recs[p].type_code == PLUGIN_FORMAT_LIST)
+        })
         .map(|(_, r)| name_index(r))
         .collect();
     // Index of the Object created for each record, and layer name per record.
@@ -269,6 +331,8 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
     // Symbol definition (index into doc.symbol_definitions) containing each record.
     let mut symdef_of: Vec<Option<usize>> = vec![None; recs.len()];
     let mut bodies: Vec<(String, crate::xtmesh::Mesh)> = Vec::new();
+    let mut layer_names: BTreeMap<u32, String> = BTreeMap::new();
+    let mut viewports: Vec<(usize, crate::viewport::RawViewport)> = Vec::new();
     let model_ancestor = |i: usize, object_of: &Vec<Option<usize>>| {
         let mut cur = parent[i];
         while let Some(p) = cur {
@@ -289,6 +353,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
             ObjectType::Layer => {
                 let name = name_of(r).unwrap_or_else(|| format!("Layer {}", name_index(r)));
                 layer_of[i] = Some(name.clone());
+                layer_names.insert(name_index(r), name.clone());
                 if let Some(v) = crate::geometry::layer_view(r, h.format_revision) {
                     views.insert(name.clone(), v);
                 }
@@ -314,12 +379,19 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
             ObjectType::ClassDefinition => {
                 if let Some(name) = names.get(name_index(r)) {
                     let v = visibility(r, h.format_revision);
-                    doc.classes.push(Class { name: name.to_string(), visible: v != Some(-1), grayed: v == Some(2) });
+                    doc.classes.push(Class {
+                        name: name.to_string(),
+                        visible: v != Some(-1),
+                        grayed: v == Some(2),
+                    });
                 }
             }
             ObjectType::RecordFormat => {
                 if let Some(name) = names.get(name_index(r)) {
-                    let fields = formats.get(&name_index(r)).map(Format::field_defs).unwrap_or_default();
+                    let fields = formats
+                        .get(&name_index(r))
+                        .map(Format::field_defs)
+                        .unwrap_or_default();
                     doc.record_formats.push(RecordFormat {
                         name: name.to_string(),
                         fields,
@@ -329,23 +401,51 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
             }
             ObjectType::Record => {
                 // A record belongs to its closest model-object ancestor.
-                let Some(oi) = model_ancestor(i, &object_of) else { continue };
-                let (Some(p), Some(obj)) = (format_payload, doc.objects.get_mut(oi)) else { continue };
-                let Some(idx) = r.data.get(p..p + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap())) else { continue };
-                let (Some(fmt), Some(fmt_name)) = (formats.get(&idx), names.get(idx)) else { continue };
-                let Some(values) = fmt.values(r) else { continue };
+                let Some(oi) = model_ancestor(i, &object_of) else {
+                    continue;
+                };
+                let (Some(p), Some(obj)) = (format_payload, doc.objects.get_mut(oi)) else {
+                    continue;
+                };
+                let Some(idx) = r
+                    .data
+                    .get(p..p + 4)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                else {
+                    continue;
+                };
+                let (Some(fmt), Some(fmt_name)) = (formats.get(&idx), names.get(idx)) else {
+                    continue;
+                };
+                let Some(values) = fmt.values(r) else {
+                    continue;
+                };
                 attach_record(obj, fmt_name, plugin_formats.contains(&idx), values);
+            }
+            _ if r.type_code == crate::viewport::VIEWPORT => {
+                if let Some(v) = crate::viewport::parse(r, h.format_revision) {
+                    viewports.push((i, v));
+                }
             }
             _ if r.type_code == SOLID_CACHE => {
                 // Evaluated body (Parasolid) of the closest model object.
-                let Some(oi) = model_ancestor(i, &object_of) else { continue };
+                let Some(oi) = model_ancestor(i, &object_of) else {
+                    continue;
+                };
                 if let Some(mesh) = crate::xtmesh::solid_cache_mesh(r.data) {
                     bodies.push((doc.objects[oi].id.clone(), mesh));
                 }
             }
             _ if r.type_code == crate::geometry::MESH_FACE => {
-                let (Some(oi), Some(face)) = (model_ancestor(i, &object_of), crate::geometry::mesh_face(r, h.format_revision)) else { continue };
-                if let Some(Geometry::Mesh { vertices, faces }) = doc.objects[oi].geometry.first_mut() {
+                let (Some(oi), Some(face)) = (
+                    model_ancestor(i, &object_of),
+                    crate::geometry::mesh_face(r, h.format_revision),
+                ) else {
+                    continue;
+                };
+                if let Some(Geometry::Mesh { vertices, faces }) =
+                    doc.objects[oi].geometry.first_mut()
+                {
                     if face.iter().all(|&k| (k as usize) < vertices.len()) {
                         faces.push(face);
                     }
@@ -373,12 +473,18 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                     parameters: Default::default(),
                     records: Vec::new(),
                     ifc: None,
-                    symbol: symbol_ref(r, h.format_revision).and_then(|k| names.get(k)).map(str::to_string),
+                    symbol: symbol_ref(r, h.format_revision)
+                        .and_then(|k| names.get(k))
+                        .map(str::to_string),
                     transform: crate::geometry::transform(r, h.format_revision),
                     geometry: {
                         let g = crate::geometry::decode_all(r, h.format_revision);
                         match layer_of[i].as_ref().and_then(|l| views.get(l)) {
-                            Some(v) if g.is_empty() => crate::geometry::decode_in_view(r, h.format_revision, v).into_iter().collect(),
+                            Some(v) if g.is_empty() => {
+                                crate::geometry::decode_in_view(r, h.format_revision, v)
+                                    .into_iter()
+                                    .collect()
+                            }
                             _ => g,
                         }
                     },
@@ -390,10 +496,27 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
             _ => {}
         }
     }
+    doc.viewports = build_viewports(
+        &recs,
+        &parent,
+        &id_of,
+        &layer_of,
+        &layer_names,
+        &names,
+        viewports,
+        h.format_revision,
+    );
     // place_walls and attach_components first: build_extrusions removes objects, which shifts the
     // indices in object_of.
     place_walls(&mut doc, &recs, &object_of, h.format_revision);
-    attach_components(&mut doc, &recs, &parent, &object_of, &names, h.format_revision);
+    attach_components(
+        &mut doc,
+        &recs,
+        &parent,
+        &object_of,
+        &names,
+        h.format_revision,
+    );
     build_extrusions(&mut doc, &recs, &object_of, h.format_revision);
     build_booleans(&mut doc, &recs, &id_of, h.format_revision);
     attach_bodies(&mut doc, bodies);
@@ -422,17 +545,29 @@ fn story(r: &RawRecord<'_>, names: &NameTable) -> Option<Story> {
         return None;
     }
     let (elevation, suffix) = story_level(r.data)?;
-    Some(Story { name: names.get(name_index(r))?.to_string(), elevation, suffix })
+    Some(Story {
+        name: names.get(name_index(r))?.to_string(),
+        elevation,
+        suffix,
+    })
 }
 
 /// Elevation and level suffix of a `STRY` record.
 fn story_level(d: &[u8]) -> Option<(f64, Option<String>)> {
     let l = u32::from_le_bytes(d.get(0x64..0x68)?.try_into().unwrap()) as usize;
     let text = d.get(0x68..0x68 + l)?;
-    let units: Vec<u16> = crate::utf16le_units(text.strip_prefix(&[0xff, 0xfe][..]).unwrap_or(text));
-    let suffix = String::from_utf16_lossy(&units.into_iter().take_while(|&u| u != 0).collect::<Vec<_>>());
+    let units: Vec<u16> =
+        crate::utf16le_units(text.strip_prefix(&[0xff, 0xfe][..]).unwrap_or(text));
+    let suffix = String::from_utf16_lossy(
+        &units
+            .into_iter()
+            .take_while(|&u| u != 0)
+            .collect::<Vec<_>>(),
+    );
     let elevation = f64::from_le_bytes(d.get(0x6C + l..0x74 + l)?.try_into().unwrap());
-    elevation.is_finite().then_some((elevation, (!suffix.is_empty()).then_some(suffix)))
+    elevation
+        .is_finite()
+        .then_some((elevation, (!suffix.is_empty()).then_some(suffix)))
 }
 
 /// Story of a layer: the story's name-table index, u32 at 0xF4 of the layer
@@ -459,10 +594,17 @@ fn find_openings(doc: &mut Document) {
         .collect();
     // Body vertices of each wall: its own meshes and those of its children
     // that are not inserts (the CSG solid that carries the cut body).
-    let insert = |o: &Object| o.type_code == 86 || o.type_code == crate::geometry::SYMBOL_INSTANCE as u16;
+    let insert =
+        |o: &Object| o.type_code == 86 || o.type_code == crate::geometry::SYMBOL_INSTANCE as u16;
     let mut bodies: BTreeMap<String, Vec<[f64; 3]>> = BTreeMap::new();
     for o in &doc.objects {
-        let host = if axes.contains_key(&o.id) { Some(&o.id) } else { o.parent.as_ref().filter(|p| axes.contains_key(*p) && !insert(o)) };
+        let host = if axes.contains_key(&o.id) {
+            Some(&o.id)
+        } else {
+            o.parent
+                .as_ref()
+                .filter(|p| axes.contains_key(*p) && !insert(o))
+        };
         if let Some(h) = host {
             let v = bodies.entry(h.clone()).or_default();
             for g in &o.geometry {
@@ -473,19 +615,27 @@ fn find_openings(doc: &mut Document) {
         }
     }
     for o in doc.objects.iter_mut() {
-        let (Some(host), Some(t)) = (o.parent.as_ref(), o.transform.as_ref()) else { continue };
+        let (Some(host), Some(t)) = (o.parent.as_ref(), o.transform.as_ref()) else {
+            continue;
+        };
         let Some(axis) = axes.get(host) else { continue };
         if !(o.type_code == 86 || o.type_code == crate::geometry::SYMBOL_INSTANCE as u16) {
             continue;
         }
-        let Some(offset) = along_axis(axis, [t.matrix[0][3], t.matrix[1][3]]) else { continue };
+        let Some(offset) = along_axis(axis, [t.matrix[0][3], t.matrix[1][3]]) else {
+            continue;
+        };
         let real = |k: &str| match o.parameters.get(k) {
             Some(Value::Real(v)) => Some(*v),
             Some(Value::Int(v)) => Some(*v as f64),
             _ => None,
         };
-        let (width, height) = rough_opening(real("RoughOpeningArea"), real("RoughOpeningPerimater"), real("Width"))
-            .map_or((real("Width"), real("Height")), |(w, h)| (Some(w), Some(h)));
+        let (width, height) = rough_opening(
+            real("RoughOpeningArea"),
+            real("RoughOpeningPerimater"),
+            real("Width"),
+        )
+        .map_or((real("Width"), real("Height")), |(w, h)| (Some(w), Some(h)));
         let sill = match o.plugin_name.as_deref() {
             Some("Door") => Some(0.0),
             Some("Window") => real("Elevation").map(|e| {
@@ -494,11 +644,20 @@ fn find_openings(doc: &mut Document) {
             }),
             _ => None,
         };
-        let mut opening = vwx_model::Opening { host: host.clone(), offset, width, height, sill };
+        let mut opening = vwx_model::Opening {
+            host: host.clone(),
+            offset,
+            width,
+            height,
+            sill,
+        };
         if opening.width.is_none() {
             if let (Geometry::Line { start, end }, Some(body)) = (axis, bodies.get(host)) {
                 if let Some(cut) = hole_in_body(body, *start, *end, offset) {
-                    opening = vwx_model::Opening { host: host.clone(), ..cut };
+                    opening = vwx_model::Opening {
+                        host: host.clone(),
+                        ..cut
+                    };
                 }
             }
         }
@@ -511,20 +670,37 @@ fn find_openings(doc: &mut Document) {
 /// axis on each side of the insert are the jambs, and the heights shared by
 /// both jambs other than the wall's top and bottom are the sill and head
 /// (a door reaching the floor has only a head). Straight walls only.
-fn hole_in_body(body: &[[f64; 3]], start: [f64; 3], end: [f64; 3], at: f64) -> Option<vwx_model::Opening> {
+fn hole_in_body(
+    body: &[[f64; 3]],
+    start: [f64; 3],
+    end: [f64; 3],
+    at: f64,
+) -> Option<vwx_model::Opening> {
     let d = [end[0] - start[0], end[1] - start[1]];
     let len = d[0].hypot(d[1]);
     if len <= 0.0 || body.is_empty() {
         return None;
     }
     let along = |v: &[f64; 3]| ((v[0] - start[0]) * d[0] + (v[1] - start[1]) * d[1]) / len;
-    let left = body.iter().map(along).filter(|&x| x < at - 1.0).fold(f64::MIN, f64::max);
-    let right = body.iter().map(along).filter(|&x| x > at + 1.0).fold(f64::MAX, f64::min);
+    let left = body
+        .iter()
+        .map(along)
+        .filter(|&x| x < at - 1.0)
+        .fold(f64::MIN, f64::max);
+    let right = body
+        .iter()
+        .map(along)
+        .filter(|&x| x > at + 1.0)
+        .fold(f64::MAX, f64::min);
     if left <= 0.5 || right >= len - 0.5 {
         return None;
     }
     let heights = |x: f64| {
-        let mut z: Vec<f64> = body.iter().filter(|v| (along(v) - x).abs() < 0.5).map(|v| v[2]).collect();
+        let mut z: Vec<f64> = body
+            .iter()
+            .filter(|v| (along(v) - x).abs() < 0.5)
+            .map(|v| v[2])
+            .collect();
         z.sort_by(f64::total_cmp);
         z.dedup_by(|a, b| (*a - *b).abs() < 0.5);
         z
@@ -532,13 +708,22 @@ fn hole_in_body(body: &[[f64; 3]], start: [f64; 3], end: [f64; 3], at: f64) -> O
     let (zl, zr) = (heights(left), heights(right));
     let bottom = body.iter().map(|v| v[2]).fold(f64::MAX, f64::min);
     let top = body.iter().map(|v| v[2]).fold(f64::MIN, f64::max);
-    let inner: Vec<f64> = zl.into_iter().filter(|z| zr.iter().any(|w| (w - z).abs() < 0.5) && z - bottom > 0.5 && top - z > 0.5).collect();
+    let inner: Vec<f64> = zl
+        .into_iter()
+        .filter(|z| zr.iter().any(|w| (w - z).abs() < 0.5) && z - bottom > 0.5 && top - z > 0.5)
+        .collect();
     let (sill, head) = match inner[..] {
         [h] => (bottom, h),
         [s, h] => (s, h),
         _ => return None,
     };
-    Some(vwx_model::Opening { host: String::new(), offset: (left + right) / 2.0, width: Some(right - left), height: Some(head - sill), sill: Some(sill - bottom) })
+    Some(vwx_model::Opening {
+        host: String::new(),
+        offset: (left + right) / 2.0,
+        width: Some(right - left),
+        height: Some(head - sill),
+        sill: Some(sill - bottom),
+    })
 }
 
 /// Component list (type 69), child of a wall, a wall style (127), a slab or
@@ -549,10 +734,20 @@ fn hole_in_body(body: &[[f64; 3]], start: [f64; 3], end: [f64; 3], at: f64) -> O
 /// (VW2026: count at 0x50, 0x128 per component, offsets at +0x9A; VW2022:
 /// count at 0x48, 0x118, +0x8A), so they are found by requiring the layers
 /// to tile the wall: each inner offset is the next outer one.
-pub fn wall_components(r: &RawRecord<'_>, names: &NameTable) -> Option<Vec<vwx_model::WallComponent>> {
+pub fn wall_components(
+    r: &RawRecord<'_>,
+    names: &NameTable,
+) -> Option<Vec<vwx_model::WallComponent>> {
     let d = r.data;
-    let f = |o: usize| d.get(o..o + 8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).filter(|v| v.is_finite() && v.abs() < 1e6);
-    let u32_at = |o: usize| d.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let f = |o: usize| {
+        d.get(o..o + 8)
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+            .filter(|v| v.is_finite() && v.abs() < 1e6)
+    };
+    let u32_at = |o: usize| {
+        d.get(o..o + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+    };
     for count_at in [0x50, 0x48] {
         let n = u16::from_le_bytes(d.get(count_at..count_at + 2)?.try_into().ok()?) as usize;
         let first = count_at + 2;
@@ -572,13 +767,27 @@ pub fn wall_components(r: &RawRecord<'_>, names: &NameTable) -> Option<Vec<vwx_m
             };
             // Offsets seen: +0x9A (VW2026), +0x8A and +0x8E (VW2022); other
             // positions only when none of those fits.
-            let Some(k) = [0x9A, 0x8A, 0x8E].into_iter().chain(0x80..0xA8).find(|&k| fits(k)) else { continue };
-            let name_of = |o: usize| u32_at(o).filter(|&v| v > 0).and_then(|v| names.get(v)).map(str::to_string);
+            let Some(k) = [0x9A, 0x8A, 0x8E]
+                .into_iter()
+                .chain(0x80..0xA8)
+                .find(|&k| fits(k))
+            else {
+                continue;
+            };
+            let name_of = |o: usize| {
+                u32_at(o)
+                    .filter(|&v| v > 0)
+                    .and_then(|v| names.get(v))
+                    .map(str::to_string)
+            };
             return Some(
                 (0..n)
                     .map(|i| {
                         let b = base(i);
-                        let units: Vec<u16> = crate::utf16le_units(&d[b..b + 0x80]).into_iter().take_while(|&u| u != 0).collect();
+                        let units: Vec<u16> = crate::utf16le_units(&d[b..b + 0x80])
+                            .into_iter()
+                            .take_while(|&u| u != 0)
+                            .collect();
                         vwx_model::WallComponent {
                             name: String::from_utf16_lossy(&units),
                             class: name_of(b + k - 8),
@@ -606,7 +815,14 @@ pub fn wall_components(r: &RawRecord<'_>, names: &NameTable) -> Option<Vec<vwx_m
 /// from the slab's middle plane. Lists of unstyled slabs hold one unnamed
 /// component as thick as the slab; a few default lists hold a 2-unit
 /// placeholder instead, so a slab list must add up to the slab thickness.
-fn attach_components(doc: &mut Document, recs: &[RawRecord<'_>], parent: &[Option<usize>], object_of: &[Option<usize>], names: &NameTable, rev: u32) {
+fn attach_components(
+    doc: &mut Document,
+    recs: &[RawRecord<'_>],
+    parent: &[Option<usize>],
+    object_of: &[Option<usize>],
+    names: &NameTable,
+    rev: u32,
+) {
     use crate::geometry::{ROUND_WALL, SLAB, WALL};
     const COMPONENTS: u8 = 69;
     const ROOF: u8 = 83;
@@ -615,17 +831,26 @@ fn attach_components(doc: &mut Document, recs: &[RawRecord<'_>], parent: &[Optio
     const SLAB_STYLE: u8 = 107;
     const ROOF_STYLE: u8 = 102;
     let mut own: BTreeMap<usize, Vec<vwx_model::WallComponent>> = BTreeMap::new();
-    let mut styles: BTreeMap<u32, (Option<String>, Vec<vwx_model::WallComponent>)> = BTreeMap::new();
-    for (i, r) in recs.iter().enumerate().filter(|(_, r)| r.type_code == COMPONENTS) {
+    let mut styles: BTreeMap<u32, (Option<String>, Vec<vwx_model::WallComponent>)> =
+        BTreeMap::new();
+    for (i, r) in recs
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.type_code == COMPONENTS)
+    {
         let Some(p) = parent[i] else { continue };
-        let Some(list) = wall_components(r, names) else { continue };
+        let Some(list) = wall_components(r, names) else {
+            continue;
+        };
         match recs[p].type_code {
             WALL | ROUND_WALL | ROOF | ROOF_ELEMENT => {
                 own.insert(p, list);
             }
             SLAB => {
                 let total = list[0].outer - list[list.len() - 1].inner;
-                if crate::geometry::extrusion_depth(&recs[p], rev).is_none_or(|(t, _)| (t - total).abs() < 0.01) {
+                if crate::geometry::extrusion_depth(&recs[p], rev)
+                    .is_none_or(|(t, _)| (t - total).abs() < 0.01)
+                {
                     own.insert(p, list);
                 }
             }
@@ -638,7 +863,11 @@ fn attach_components(doc: &mut Document, recs: &[RawRecord<'_>], parent: &[Optio
                 // The unnamed styles are the document defaults.
                 let name = names.get(name_index(&recs[p])).map(|n| n.to_string());
                 if let Some(name) = &name {
-                    doc.styles.push(vwx_model::Style { name: name.clone(), kind, components: list.clone() });
+                    doc.styles.push(vwx_model::Style {
+                        name: name.clone(),
+                        kind,
+                        components: list.clone(),
+                    });
                 }
                 if kind == vwx_model::StyleKind::Wall {
                     styles.insert(name_index(&recs[p]), (name, list));
@@ -654,13 +883,20 @@ fn attach_components(doc: &mut Document, recs: &[RawRecord<'_>], parent: &[Optio
         }
         let Some(oi) = object_of[i] else { continue };
         let style = (is_wall && rev >= crate::geometry::REVISION_2021)
-            .then(|| r.data.get(0xF7..0xFB).map(|b| u32::from_le_bytes(b.try_into().unwrap())))
+            .then(|| {
+                r.data
+                    .get(0xF7..0xFB)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            })
             .flatten()
             .and_then(|k| styles.get(&k));
         if let Some(o) = doc.objects.get_mut(oi) {
             o.style = style.and_then(|(name, _)| name.clone());
         }
-        if let Some(list) = own.remove(&i).or_else(|| style.map(|(_, list)| list.clone())) {
+        if let Some(list) = own
+            .remove(&i)
+            .or_else(|| style.map(|(_, list)| list.clone()))
+        {
             if let Some(o) = doc.objects.get_mut(oi) {
                 o.components = list;
             }
@@ -673,7 +909,11 @@ fn attach_components(doc: &mut Document, recs: &[RawRecord<'_>], parent: &[Optio
 /// `x² − (P/2)·x + A`, the width being the one closer to the leaf `Width`.
 /// Depending on the version the rough opening adds the shim gaps or the jamb
 /// width to the leaf, so this beats any fixed rule.
-fn rough_opening(area: Option<f64>, perimeter: Option<f64>, width: Option<f64>) -> Option<(f64, f64)> {
+fn rough_opening(
+    area: Option<f64>,
+    perimeter: Option<f64>,
+    width: Option<f64>,
+) -> Option<(f64, f64)> {
     let (a, half) = (area?, perimeter? / 2.0);
     let disc = half * half - 4.0 * a;
     if a <= 0.0 || disc < 0.0 {
@@ -681,7 +921,11 @@ fn rough_opening(area: Option<f64>, perimeter: Option<f64>, width: Option<f64>) 
     }
     let (x, y) = ((half + disc.sqrt()) / 2.0, (half - disc.sqrt()) / 2.0);
     let w = width.unwrap_or(y);
-    Some(if (x - w).abs() < (y - w).abs() { (x, y) } else { (y, x) })
+    Some(if (x - w).abs() < (y - w).abs() {
+        (x, y)
+    } else {
+        (y, x)
+    })
 }
 
 /// Distance along a wall axis (line or arc) of the point's projection, if it
@@ -694,9 +938,18 @@ fn along_axis(axis: &Geometry, p: [f64; 2]) -> Option<f64> {
             let t = ((p[0] - start[0]) * d[0] + (p[1] - start[1]) * d[1]) / len;
             (len > 0.0 && (-1.0..=len + 1.0).contains(&t)).then_some(t.clamp(0.0, len))
         }
-        Geometry::Arc { center, radius, start_deg, sweep_deg } => {
+        Geometry::Arc {
+            center,
+            radius,
+            start_deg,
+            sweep_deg,
+        } => {
             let a = (p[1] - center[1]).atan2(p[0] - center[0]).to_degrees();
-            let rel = if *sweep_deg >= 0.0 { (a - start_deg).rem_euclid(360.0) } else { (start_deg - a).rem_euclid(360.0) };
+            let rel = if *sweep_deg >= 0.0 {
+                (a - start_deg).rem_euclid(360.0)
+            } else {
+                (start_deg - a).rem_euclid(360.0)
+            };
             (rel <= sweep_deg.abs() + 1e-6).then_some(rel.to_radians() * radius)
         }
         _ => None,
@@ -713,28 +966,51 @@ const GROUP: u16 = 11;
 /// bring each into its object's frame and add it as a triangle mesh.
 fn attach_bodies(doc: &mut Document, bodies: Vec<(String, crate::xtmesh::Mesh)>) {
     for (id, mesh) in bodies {
-        let Some(oi) = doc.objects.iter().position(|o| o.id == id) else { continue };
+        let Some(oi) = doc.objects.iter().position(|o| o.id == id) else {
+            continue;
+        };
         // Groups inside walls cache the wall's component pieces and face
         // sheets; the wall's body is the CSG solid next to them.
-        let parent_type = doc.objects[oi].parent.as_deref().and_then(|p| doc.object(p)).map(|p| p.type_code);
+        let parent_type = doc.objects[oi]
+            .parent
+            .as_deref()
+            .and_then(|p| doc.object(p))
+            .map(|p| p.type_code);
         if doc.objects[oi].type_code == GROUP && parent_type == Some(crate::geometry::WALL as u16) {
             continue;
         }
-        let own = doc.objects[oi].transform.unwrap_or(vwx_model::Transform::IDENTITY);
-        let Some(to_local) = invert(&own) else { continue };
-        let parent_frame = doc.objects[oi].parent.as_deref().map(|p| doc.world_transform(p));
-        let elevation =
-            if parent_frame.is_none_or(|t| t == vwx_model::Transform::IDENTITY) { layer_elevation(doc, oi) } else { 0.0 };
-        let vertices = mesh.vertices.iter().map(|p| to_local.apply([p[0], p[1], p[2] - elevation])).collect();
+        let own = doc.objects[oi]
+            .transform
+            .unwrap_or(vwx_model::Transform::IDENTITY);
+        let Some(to_local) = invert(&own) else {
+            continue;
+        };
+        let parent_frame = doc.objects[oi]
+            .parent
+            .as_deref()
+            .map(|p| doc.world_transform(p));
+        let elevation = if parent_frame.is_none_or(|t| t == vwx_model::Transform::IDENTITY) {
+            layer_elevation(doc, oi)
+        } else {
+            0.0
+        };
+        let vertices = mesh
+            .vertices
+            .iter()
+            .map(|p| to_local.apply([p[0], p[1], p[2] - elevation]))
+            .collect();
         let faces = mesh.triangles.iter().map(|t| t.to_vec()).collect();
-        doc.objects[oi].geometry.push(Geometry::Mesh { vertices, faces });
+        doc.objects[oi]
+            .geometry
+            .push(Geometry::Mesh { vertices, faces });
     }
 }
 
 /// Inverse of an affine transform (`None` when singular).
 fn invert(t: &vwx_model::Transform) -> Option<vwx_model::Transform> {
     let m = &t.matrix;
-    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
     if det.abs() < 1e-12 {
         return None;
@@ -756,7 +1032,9 @@ fn invert(t: &vwx_model::Transform) -> Option<vwx_model::Transform> {
 /// as a translation on the wall.
 fn place_walls(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Option<usize>], rev: u32) {
     for (i, r) in recs.iter().enumerate() {
-        let (Some(oi), Some(bottom)) = (object_of[i], crate::geometry::wall_bottom(r, rev)) else { continue };
+        let (Some(oi), Some(bottom)) = (object_of[i], crate::geometry::wall_bottom(r, rev)) else {
+            continue;
+        };
         if doc.objects[oi].geometry.is_empty() {
             continue;
         }
@@ -770,16 +1048,31 @@ fn place_walls(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Option<u
 }
 
 fn layer_elevation(doc: &Document, oi: usize) -> f64 {
-    doc.objects[oi].layer.as_ref().and_then(|l| doc.layers.iter().find(|x| &x.name == l)).map_or(0.0, |l| l.elevation)
+    doc.objects[oi]
+        .layer
+        .as_ref()
+        .and_then(|l| doc.layers.iter().find(|x| &x.name == l))
+        .map_or(0.0, |l| l.elevation)
 }
 
 /// Closed 2D outline of a geometry, if it has one.
 fn outline(g: &Geometry) -> Option<Vec<[f64; 2]>> {
     match g {
-        Geometry::Polyline { points, closed: true } | Geometry::Path { points, closed: true, .. } => {
-            Some(points.iter().map(|p| [p[0], p[1]]).collect())
+        Geometry::Polyline {
+            points,
+            closed: true,
         }
-        Geometry::Arc { center, radius, sweep_deg, .. } if sweep_deg.abs() >= 360.0 - 1e-9 => Some(
+        | Geometry::Path {
+            points,
+            closed: true,
+            ..
+        } => Some(points.iter().map(|p| [p[0], p[1]]).collect()),
+        Geometry::Arc {
+            center,
+            radius,
+            sweep_deg,
+            ..
+        } if sweep_deg.abs() >= 360.0 - 1e-9 => Some(
             (0..64)
                 .map(|i| {
                     let a = std::f64::consts::TAU * i as f64 / 64.0;
@@ -795,11 +1088,22 @@ fn outline(g: &Geometry) -> Option<Vec<[f64; 2]>> {
 fn curve(g: &Geometry) -> Option<vwx_model::Profile2D> {
     let flat = |p: &[[f64; 3]]| p.iter().map(|q| [q[0], q[1]]).collect();
     match g {
-        Geometry::Line { start, end } => Some(vwx_model::Profile2D { points: vec![[start[0], start[1]], [end[0], end[1]]], closed: false }),
+        Geometry::Line { start, end } => Some(vwx_model::Profile2D {
+            points: vec![[start[0], start[1]], [end[0], end[1]]],
+            closed: false,
+        }),
         Geometry::Polyline { points, closed } | Geometry::Path { points, closed, .. } => {
-            Some(vwx_model::Profile2D { points: flat(points), closed: *closed })
+            Some(vwx_model::Profile2D {
+                points: flat(points),
+                closed: *closed,
+            })
         }
-        Geometry::Arc { center, radius, start_deg, sweep_deg } => {
+        Geometry::Arc {
+            center,
+            radius,
+            start_deg,
+            sweep_deg,
+        } => {
             let full = sweep_deg.abs() >= 360.0 - 1e-9;
             let n = ((sweep_deg.abs() / 360.0 * 64.0).ceil() as usize).max(2);
             let pts = (0..n + usize::from(!full))
@@ -808,7 +1112,10 @@ fn curve(g: &Geometry) -> Option<vwx_model::Profile2D> {
                     [center[0] + radius * a.cos(), center[1] + radius * a.sin()]
                 })
                 .collect();
-            Some(vwx_model::Profile2D { points: pts, closed: full })
+            Some(vwx_model::Profile2D {
+                points: pts,
+                closed: full,
+            })
         }
         _ => None,
     }
@@ -819,7 +1126,12 @@ fn curve(g: &Geometry) -> Option<vwx_model::Profile2D> {
 /// the body, not an object of its own. The profile is in the local frame;
 /// a slab's bottom height (stored absolute, made relative to the layer
 /// here) becomes a z translation.
-fn build_extrusions(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Option<usize>], rev: u32) {
+fn build_extrusions(
+    doc: &mut Document,
+    recs: &[RawRecord<'_>],
+    object_of: &[Option<usize>],
+    rev: u32,
+) {
     let mut drop = std::collections::BTreeSet::new();
     let mut rec_of = vec![None; doc.objects.len()];
     for (i, o) in object_of.iter().enumerate() {
@@ -828,30 +1140,72 @@ fn build_extrusions(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Opt
         }
     }
     for (i, r) in recs.iter().enumerate() {
-        if let (Some(oi), Some((start_deg, angle_deg, pitch))) = (object_of[i], crate::geometry::sweep_params(r)) {
+        if let (Some(oi), Some((start_deg, angle_deg, pitch))) =
+            (object_of[i], crate::geometry::sweep_params(r))
+        {
             // Sweeps revolve every 2D child (one closed profile, or a set of
             // lines and arcs); loci stay as children.
             let id = doc.objects[oi].id.clone();
             let mut profiles = Vec::new();
-            for (ci, c) in doc.objects.iter().enumerate().filter(|(_, o)| o.parent.as_deref() == Some(&id)) {
+            for (ci, c) in doc
+                .objects
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.parent.as_deref() == Some(&id))
+            {
                 let lenient = || rec_of[ci].and_then(|ri| crate::geometry::profile(&recs[ri], rev));
-                if let Some(p) = c.geometry.first().cloned().or_else(lenient).as_ref().and_then(curve) {
+                if let Some(p) = c
+                    .geometry
+                    .first()
+                    .cloned()
+                    .or_else(lenient)
+                    .as_ref()
+                    .and_then(curve)
+                {
                     profiles.push(p);
                     drop.insert(c.id.clone());
                 }
             }
             if !profiles.is_empty() {
-                doc.objects[oi].geometry = vec![Geometry::Revolution { profiles, start_deg, angle_deg, pitch }];
+                doc.objects[oi].geometry = vec![Geometry::Revolution {
+                    profiles,
+                    start_deg,
+                    angle_deg,
+                    pitch,
+                }];
             }
             continue;
         }
-        let (Some(oi), Some((depth, base))) = (object_of[i], crate::geometry::extrusion_depth(r, rev)) else { continue };
+        let (Some(oi), Some((depth, base))) =
+            (object_of[i], crate::geometry::extrusion_depth(r, rev))
+        else {
+            continue;
+        };
         let id = doc.objects[oi].id.clone();
-        let child = doc.objects.iter().position(|o| o.parent.as_deref() == Some(&id));
+        let child = doc
+            .objects
+            .iter()
+            .position(|o| o.parent.as_deref() == Some(&id));
         let Some(ci) = child else { continue };
-        let lenient = || rec_of[ci].and_then(|ri| crate::geometry::profile(&recs[ri], rev)).as_ref().and_then(outline);
-        let Some(profile) = doc.objects[ci].geometry.first().and_then(outline).or_else(lenient) else { continue };
-        doc.objects[oi].geometry = vec![Geometry::Extrusion { profile, holes: Vec::new(), depth }];
+        let lenient = || {
+            rec_of[ci]
+                .and_then(|ri| crate::geometry::profile(&recs[ri], rev))
+                .as_ref()
+                .and_then(outline)
+        };
+        let Some(profile) = doc.objects[ci]
+            .geometry
+            .first()
+            .and_then(outline)
+            .or_else(lenient)
+        else {
+            continue;
+        };
+        doc.objects[oi].geometry = vec![Geometry::Extrusion {
+            profile,
+            holes: Vec::new(),
+            depth,
+        }];
         // Slab heights are absolute; the model keeps z relative to the layer.
         let base = base - layer_elevation(doc, oi);
         if base != 0.0 && doc.objects[oi].transform.is_none() {
@@ -870,7 +1224,9 @@ fn build_booleans(doc: &mut Document, recs: &[RawRecord<'_>], id_of: &[Option<St
     use vwx_model::BooleanOp;
     let mut found = Vec::new();
     for (i, r) in recs.iter().enumerate() {
-        let (Some(id), Some(code)) = (&id_of[i], crate::geometry::csg_operation(r, rev)) else { continue };
+        let (Some(id), Some(code)) = (&id_of[i], crate::geometry::csg_operation(r, rev)) else {
+            continue;
+        };
         if code == crate::geometry::CSG_GENERIC {
             continue;
         }
@@ -883,18 +1239,95 @@ fn build_booleans(doc: &mut Document, recs: &[RawRecord<'_>], id_of: &[Option<St
         found.push((id.clone(), operation));
     }
     for (id, operation) in found {
-        let operands: Vec<String> =
-            doc.objects.iter().filter(|o| o.parent.as_deref() == Some(id.as_str())).map(|o| o.id.clone()).collect();
+        let operands: Vec<String> = doc
+            .objects
+            .iter()
+            .filter(|o| o.parent.as_deref() == Some(id.as_str()))
+            .map(|o| o.id.clone())
+            .collect();
         if operands.is_empty() {
             continue;
         }
         if let Some(o) = doc.objects.iter_mut().find(|o| o.id == id) {
-            o.geometry = vec![Geometry::Boolean { operation, operands }];
+            o.geometry = vec![Geometry::Boolean {
+                operation,
+                operands,
+            }];
         }
     }
 }
 
 /// Drawable and BIM object types that become [`Object`]s.
+/// Resolves names and the crop and annotation groups of each viewport.
+#[allow(clippy::too_many_arguments)]
+fn build_viewports(
+    recs: &[RawRecord<'_>],
+    parent: &[Option<usize>],
+    id_of: &[Option<String>],
+    layer_of: &[Option<String>],
+    layer_names: &BTreeMap<u32, String>,
+    names: &NameTable,
+    raw: Vec<(usize, crate::viewport::RawViewport)>,
+    rev: u32,
+) -> Vec<vwx_model::Viewport> {
+    use crate::viewport::{aux_tag, ANNOTATIONS, CROP};
+    let mut children: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, p) in parent.iter().enumerate() {
+        if let Some(p) = p {
+            if !is_end_marker(&recs[i]) {
+                children.entry(*p).or_default().push(i);
+            }
+        }
+    }
+    let kids = |i: usize| children.get(&i).map(Vec::as_slice).unwrap_or(&[]);
+    let overrides = |list: &[(u32, i16)], layer: bool| {
+        list.iter()
+            .filter_map(|&(idx, vis)| {
+                let name = if layer {
+                    layer_names.get(&idx).cloned()
+                } else {
+                    None
+                }
+                .or_else(|| names.get(idx).map(str::to_string))?;
+                Some(vwx_model::VisibilityOverride {
+                    name,
+                    visible: vis != -1,
+                    grayed: vis == 2,
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    raw.into_iter()
+        .map(|(i, v)| {
+            let (mut crop, mut annotations) = (None, Vec::new());
+            for &g in kids(i).iter().filter(|&&g| recs[g].type_code == 11) {
+                let tag = kids(g).iter().find_map(|&c| {
+                    aux_tag(&recs[c], rev).filter(|t| *t == ANNOTATIONS || *t == CROP)
+                });
+                let objects = kids(g).iter().filter_map(|&c| id_of[c].clone());
+                match tag {
+                    Some(CROP) => crop = objects.into_iter().next(),
+                    Some(ANNOTATIONS) => annotations.extend(objects),
+                    _ => {}
+                }
+            }
+            vwx_model::Viewport {
+                id: object_uuid(&recs[i]).unwrap_or_else(|| format!("rec{:08x}", recs[i].offset)),
+                name: v.name,
+                drawing_number: v.drawing_number,
+                sheet_layer: layer_of[i].clone(),
+                scale: v.scale,
+                paper_box: v.paper_box,
+                view: v.view,
+                crop,
+                annotations,
+                layers: overrides(&v.layers, true),
+                classes: overrides(&v.classes, false),
+            }
+        })
+        .collect()
+}
+
 fn is_model_object(t: ObjectType) -> bool {
     use ObjectType::*;
     matches!(
@@ -962,15 +1395,33 @@ mod tests {
             d[0x20E..0x216].copy_from_slice(&elevation.to_le_bytes());
             d
         };
-        let levels = |d: &[u8]| layer_levels(&RawRecord { offset: 0, len: d.len(), type_code: 31, index: 1, flags: 0, data: d });
+        let levels = |d: &[u8]| {
+            layer_levels(&RawRecord {
+                offset: 0,
+                len: d.len(),
+                type_code: 31,
+                index: 1,
+                flags: 0,
+                data: d,
+            })
+        };
         // VW2026: elevation at 0x20E.
-        assert_eq!(levels(&layer(0x21E, 3550.0)), (3550.0, 0.0, Some(100.0), LayerKind::Design));
+        assert_eq!(
+            levels(&layer(0x21E, 3550.0)),
+            (3550.0, 0.0, Some(100.0), LayerKind::Design)
+        );
         // VW2025 (show file): X at 0x220, elevation still at 0x20E, wall height at 0x216.
         let mut vw2025 = layer(0x220, 3550.0);
         vw2025[0x216..0x21E].copy_from_slice(&3000.0f64.to_le_bytes());
-        assert_eq!(levels(&vw2025), (3550.0, 3000.0, Some(100.0), LayerKind::Design));
+        assert_eq!(
+            levels(&vw2025),
+            (3550.0, 3000.0, Some(100.0), LayerKind::Design)
+        );
         // VW2022: 0x20E holds X itself (1000), not an elevation; it is at 0x1FE.
-        assert_eq!(levels(&layer(0x20E, 1000.0)), (0.0, 0.0, Some(100.0), LayerKind::Design));
+        assert_eq!(
+            levels(&layer(0x20E, 1000.0)),
+            (0.0, 0.0, Some(100.0), LayerKind::Design)
+        );
         let mut raised = layer(0x20E, 1000.0);
         raised[0x1FE..0x206].copy_from_slice(&250.0f64.to_le_bytes());
         assert_eq!(levels(&raised).0, 250.0);
@@ -985,7 +1436,10 @@ mod tests {
         let mut d = vec![0u8; 0x52 + 2 * 0x128 + 2];
         d[0x19] = 69;
         d[0x50] = 2;
-        for (i, (name, outer, inner)) in [("Brick", 125.0, 15.0), ("Frame", 15.0, -125.0)].into_iter().enumerate() {
+        for (i, (name, outer, inner)) in [("Brick", 125.0, 15.0), ("Frame", 15.0, -125.0)]
+            .into_iter()
+            .enumerate()
+        {
             let b = 0x52 + i * 0x128;
             for (j, u) in name.encode_utf16().enumerate() {
                 d[b + 2 * j..b + 2 * j + 2].copy_from_slice(&u.to_le_bytes());
@@ -994,10 +1448,20 @@ mod tests {
             d[b + 0x9A..b + 0xA2].copy_from_slice(&f64::to_le_bytes(outer));
             d[b + 0xA2..b + 0xAA].copy_from_slice(&f64::to_le_bytes(inner));
         }
-        let r = RawRecord { offset: 0, len: d.len(), type_code: 69, index: 0, flags: 0, data: &d };
+        let r = RawRecord {
+            offset: 0,
+            len: d.len(),
+            type_code: 69,
+            index: 0,
+            flags: 0,
+            data: &d,
+        };
         let c = wall_components(&r, &NameTable::default()).unwrap();
         assert_eq!(c.len(), 2);
-        assert_eq!((c[0].name.as_str(), c[0].outer, c[0].inner, c[1].inner), ("Brick", 125.0, 15.0, -125.0));
+        assert_eq!(
+            (c[0].name.as_str(), c[0].outer, c[0].inner, c[1].inner),
+            ("Brick", 125.0, 15.0, -125.0)
+        );
         assert_eq!((c[0].function, c[1].function), (4, 1));
     }
 
@@ -1011,17 +1475,38 @@ mod tests {
 
     #[test]
     fn openings_are_placed_along_lines_and_arcs() {
-        let line = Geometry::Line { start: [0.0, 0.0, 0.0], end: [0.0, 1579.0, 0.0] };
+        let line = Geometry::Line {
+            start: [0.0, 0.0, 0.0],
+            end: [0.0, 1579.0, 0.0],
+        };
         assert_eq!(along_axis(&line, [0.0, 873.0]), Some(873.0));
         assert_eq!(along_axis(&line, [0.0, 2000.0]), None);
-        let arc = Geometry::Arc { center: [0.0, 0.0, 0.0], radius: 1000.0, start_deg: 90.0, sweep_deg: -90.0 };
-        let d = along_axis(&arc, [45f64.to_radians().cos() * 1000.0, 45f64.to_radians().sin() * 1000.0]).unwrap();
+        let arc = Geometry::Arc {
+            center: [0.0, 0.0, 0.0],
+            radius: 1000.0,
+            start_deg: 90.0,
+            sweep_deg: -90.0,
+        };
+        let d = along_axis(
+            &arc,
+            [
+                45f64.to_radians().cos() * 1000.0,
+                45f64.to_radians().sin() * 1000.0,
+            ],
+        )
+        .unwrap();
         assert!((d - 1000.0 * std::f64::consts::FRAC_PI_4).abs() < 1e-9);
     }
 
     #[test]
     fn inverts_affine_transforms() {
-        let t = vwx_model::Transform { matrix: [[0.0, -2.0, 0.0, 5.0], [1.0, 0.0, 0.0, -3.0], [0.0, 0.0, 1.0, 7.0]] };
+        let t = vwx_model::Transform {
+            matrix: [
+                [0.0, -2.0, 0.0, 5.0],
+                [1.0, 0.0, 0.0, -3.0],
+                [0.0, 0.0, 1.0, 7.0],
+            ],
+        };
         let inv = invert(&t).unwrap();
         let p = [1.5, -2.0, 4.0];
         let q = inv.apply(t.apply(p));
@@ -1031,22 +1516,52 @@ mod tests {
     #[test]
     fn formats_object_uuid() {
         let mut d = vec![0u8; 0x50];
-        d[0x38..0x48].copy_from_slice(&[0x6a, 0x5d, 0xe7, 0x3c, 0x52, 0x7a, 0x4c, 0x96, 0x87, 0x35, 0x7d, 0x16, 0x77, 0x9d, 0xde, 0x50]);
-        let r = RawRecord { offset: 0, len: d.len(), type_code: 86, index: 0, flags: 0, data: &d };
-        assert_eq!(object_uuid(&r).as_deref(), Some("6a5de73c-527a-4c96-8735-7d16779dde50"));
+        d[0x38..0x48].copy_from_slice(&[
+            0x6a, 0x5d, 0xe7, 0x3c, 0x52, 0x7a, 0x4c, 0x96, 0x87, 0x35, 0x7d, 0x16, 0x77, 0x9d,
+            0xde, 0x50,
+        ]);
+        let r = RawRecord {
+            offset: 0,
+            len: d.len(),
+            type_code: 86,
+            index: 0,
+            flags: 0,
+            data: &d,
+        };
+        assert_eq!(
+            object_uuid(&r).as_deref(),
+            Some("6a5de73c-527a-4c96-8735-7d16779dde50")
+        );
         d[0x38..0x48].fill(0);
-        let r = RawRecord { offset: 0, len: d.len(), type_code: 86, index: 0, flags: 0, data: &d };
+        let r = RawRecord {
+            offset: 0,
+            len: d.len(),
+            type_code: 86,
+            index: 0,
+            flags: 0,
+            data: &d,
+        };
         assert_eq!(object_uuid(&r), None);
     }
 
     #[test]
     fn reads_trailing_layer_name() {
         let mut d = vec![0u8; 0x60];
-        let name: Vec<u8> = "Design Layer-1".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let name: Vec<u8> = "Design Layer-1"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
         d.extend((name.len() as u32).to_le_bytes());
         d.extend(&name);
         d.extend([0u8; 8]);
-        let r = RawRecord { offset: 0, len: d.len(), type_code: 31, index: 1, flags: 0x41, data: &d };
+        let r = RawRecord {
+            offset: 0,
+            len: d.len(),
+            type_code: 31,
+            index: 1,
+            flags: 0x41,
+            data: &d,
+        };
         assert_eq!(trailing_name(&r).as_deref(), Some("Design Layer-1"));
     }
 }

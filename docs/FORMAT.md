@@ -379,6 +379,38 @@ Ejemplos: floor-plan y bedlam-fringe GF (sufijo 1, 0), StageLevel (2, 400), FF (
 3550); bedlam-v2 Floor Level (0, −400), Stage Level (1, 0), First Floor (2, 2650).
 El modelo los da ordenados de abajo arriba (`IfcBuildingStorey`).
 
+### 1.8d Viewports (tipo 122)
+
+Dibujos colocados en capas de hoja (45 en el corpus, de VW2018 a VW2026, todos en
+una capa de hoja). Desplazamientos desde el nombre del viewport, un campo UTF-16LE
+de 64 unidades en `N` = 0x136 (VW2026) o 0x130 (VW2025), ambos con revisión 0x9e0,
+y 0x124 antes de 0x9e0. Cuál de los dos vale se decide por la matriz de vista: la
+que tiene filas unitarias.
+
+| Campo | Desplazamiento |
+|---|---|
+| Nombre (UTF-16LE, 64 unidades) | `N` |
+| Número de dibujo (UTF-16LE, 32) | `N` + 0x80 |
+| Vista: giro 3x3 `f64`, por filas | `N` + 0x108 (planta = identidad) |
+| Escala (denominador `f64`, 1:50 = 50) | `N` + 0x1AE (0x19C antes de 0x9e0) |
+| Cantidad de capas y de clases, `u16` cada una | `N` + 0x220 (0x20A antes de 0x9e0) |
+
+Tras las cantidades, una entrada de 8 bytes por capa y luego por clase: `u32`
+índice en la tabla de nombres, `i16` visibilidad (0 visible, −1 oculta, 2 gris,
+como `GetLVis`) y un `u16` de banderas. Las entradas cierran el registro justo, lo
+que valida las cantidades (45/45). Todas las capas nombradas son de diseño.
+
+La caja en el papel son cuatro `f64` en 0x68 (0x60 antes de 0x9e0): arriba,
+izquierda, abajo, derecha, en milímetros de la hoja. Incluye el rótulo del dibujo.
+
+Hijos: dos grupos (11) que se distinguen por el FourCC de un aux (76) entre sus
+hijos: `onna` (anotaciones, en coordenadas de la hoja) y `porc` (recorte: una
+figura, en coordenadas de diseño). 39 viewports traen recorte (los 6 sin él son de
+VW2018). En 10 de 22 viewports en planta, el ancho del recorte dividido por la
+escala coincide con el de la caja; en los otros la caja es mayor (rótulo, o vista
+no recortada). Otros aux hijos (`brop`, `lhdr`, `lgdr`) y los hijos de tipo 123 y
+124 no están decodificados.
+
 ### 1.9 Matrices y extrusiones (tipo 24)
 
 Algunos objetos guardan su sistema local como cuatro ternas `f64` (x, y, z): las
@@ -640,11 +672,19 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 14. Referencia de una losa o un techo a su estilo (107, 102): hay estilos de losa con
     nombre y capas en un archivo, pero no se encontró el enlace (sección 1.10).
 15. Plano de los objetos 2D de la capa de corte de Payne (sección 1.7).
+16. Viewports (sección 1.8d): centro de la vista en el diseño (un par `f64` en
+    0xD4/0xDC, sin confirmar), bloque constante de 6 `f64` en `N` + 0x16C, aux
+    `brop`/`lhdr`/`lgdr` y tipos 123 y 124. Faltan muestras con vistas guardadas
+    y configuración de página (tamaño de hoja, impresora): el corpus no permite
+    ubicarlas.
+17. Cotas (tipo 63): registro de 848 bytes con hijos 110, aux `TDMD`, líneas (2) y
+    un grupo; puntos y valor sin decodificar.
 
 ## 4. Bitácora
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-12-02 | 45 viewports del corpus | Viewports (122): nombre, número, escala, vista, caja en la hoja, recorte (`porc`), anotaciones (`onna`) y visibilidad por capa y clase, 45/45. En `Document::viewports`. |
 | 2026-11-30 | 19 con Data Manager | `prmN_type`: byte bajo = tipo de valor (real, booleano 0/−1, entero, texto, enumeración); valores IFC tipados. XML `CustomPSetsData` (38 conjuntos, 912 propiedades). |
 | 2026-11-30 | marionette, SkatePark2 | Estilos con nombre y sus capas en `Document::styles`: 6 de losa y 30 de muro en el corpus. Techo 83: caras 71 hijas, cada una con una 71 duplicada. Referencia losa → estilo no encontrada. |
 | 2026-12-02 | corpus | Estilo de cada muro (u32 en 0xF7 del registro del muro, rev ≥ 2021) en `Object::style`: 144 de 349 muros. Losas y techos siguen sin referencia al estilo. |

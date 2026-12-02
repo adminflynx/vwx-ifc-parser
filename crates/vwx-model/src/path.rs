@@ -87,25 +87,56 @@ pub fn tessellate(v: &[PathVertex], closed: bool) -> Vec<[f64; 2]> {
         match kind(i) {
             VertexKind::Corner | VertexKind::Cubic => out.push(c),
             VertexKind::Bezier => {
-                let s = if kind(pi) == VertexKind::Bezier { lerp(p, c, 0.5) } else { p };
-                let e = if kind(ni) == VertexKind::Bezier { lerp(c, nx, 0.5) } else { nx };
+                let s = if kind(pi) == VertexKind::Bezier {
+                    lerp(p, c, 0.5)
+                } else {
+                    p
+                };
+                let e = if kind(ni) == VertexKind::Bezier {
+                    lerp(c, nx, 0.5)
+                } else {
+                    nx
+                };
                 for k in 0..=CURVE_SEGMENTS {
                     let t = k as f64 / CURVE_SEGMENTS as f64;
                     out.push(lerp(lerp(s, c, t), lerp(c, e, t), t));
                 }
             }
-            VertexKind::Arc => out.extend(fillet(p, c, nx, v[i].radius, share(kind(pi)), share(kind(ni)))),
+            VertexKind::Arc => out.extend(fillet(
+                p,
+                c,
+                nx,
+                v[i].radius,
+                share(kind(pi)),
+                share(kind(ni)),
+            )),
             VertexKind::Radius => {
-                let s = if kind(pi) == VertexKind::Corner { p } else { lerp(p, c, 0.5) };
-                let e = if kind(ni) == VertexKind::Corner { nx } else { lerp(c, nx, 0.5) };
+                let s = if kind(pi) == VertexKind::Corner {
+                    p
+                } else {
+                    lerp(p, c, 0.5)
+                };
+                let e = if kind(ni) == VertexKind::Corner {
+                    nx
+                } else {
+                    lerp(c, nx, 0.5)
+                };
                 out.extend(three_point_arc(s, c, e));
             }
         }
         // Catmull-Rom between two pass-through vertices when one is cubic.
         let through = |k: VertexKind| matches!(k, VertexKind::Corner | VertexKind::Cubic);
-        if (closed || i + 1 < n) && through(kind(i)) && through(kind(ni)) && (kind(i) == VertexKind::Cubic || kind(ni) == VertexKind::Cubic) {
+        if (closed || i + 1 < n)
+            && through(kind(i))
+            && through(kind(ni))
+            && (kind(i) == VertexKind::Cubic || kind(ni) == VertexKind::Cubic)
+        {
             let p0 = if kind(i) == VertexKind::Cubic { p } else { c };
-            let p3 = if kind(ni) == VertexKind::Cubic { idx(i as isize + 2).map_or(nx, |j| v[j].point) } else { nx };
+            let p3 = if kind(ni) == VertexKind::Cubic {
+                idx(i as isize + 2).map_or(nx, |j| v[j].point)
+            } else {
+                nx
+            };
             for k in 1..CURVE_SEGMENTS {
                 let t = k as f64 / CURVE_SEGMENTS as f64;
                 out.push(catmull_rom(p0, c, nx, p3, t));
@@ -131,7 +162,12 @@ fn share(k: VertexKind) -> f64 {
 
 fn catmull_rom(p0: [f64; 2], p1: [f64; 2], p2: [f64; 2], p3: [f64; 2], t: f64) -> [f64; 2] {
     let (t2, t3) = (t * t, t * t * t);
-    let f = |a: f64, b: f64, c: f64, d: f64| 0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (3.0 * b - a - 3.0 * c + d) * t3);
+    let f = |a: f64, b: f64, c: f64, d: f64| {
+        0.5 * (2.0 * b
+            + (c - a) * t
+            + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
+            + (3.0 * b - a - 3.0 * c + d) * t3)
+    };
     [f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]
 }
 
@@ -168,7 +204,14 @@ fn three_point_arc(s: [f64; 2], m: [f64; 2], e: [f64; 2]) -> Vec<[f64; 2]> {
 }
 
 /// Arc tangent to segments c→p and c→n with the given radius (0 = largest).
-fn fillet(p: [f64; 2], c: [f64; 2], n: [f64; 2], radius: f64, share_p: f64, share_n: f64) -> Vec<[f64; 2]> {
+fn fillet(
+    p: [f64; 2],
+    c: [f64; 2],
+    n: [f64; 2],
+    radius: f64,
+    share_p: f64,
+    share_n: f64,
+) -> Vec<[f64; 2]> {
     let (lp, ln) = (dist(c, p), dist(c, n));
     if lp < 1e-12 || ln < 1e-12 {
         return vec![c];
@@ -181,9 +224,16 @@ fn fillet(p: [f64; 2], c: [f64; 2], n: [f64; 2], radius: f64, share_p: f64, shar
     }
     let half_tan = (theta / 2.0).tan();
     let t_max = (lp * share_p).min(ln * share_n);
-    let t = if radius > 0.0 { (radius / half_tan).min(t_max) } else { t_max };
+    let t = if radius > 0.0 {
+        (radius / half_tan).min(t_max)
+    } else {
+        t_max
+    };
     let r = t * half_tan;
-    let (t1, t2) = ([c[0] + up[0] * t, c[1] + up[1] * t], [c[0] + un[0] * t, c[1] + un[1] * t]);
+    let (t1, t2) = (
+        [c[0] + up[0] * t, c[1] + up[1] * t],
+        [c[0] + un[0] * t, c[1] + un[1] * t],
+    );
     let bis = [up[0] + un[0], up[1] + un[1]];
     let bl = bis[0].hypot(bis[1]);
     let d = r / (theta / 2.0).sin();
@@ -217,13 +267,25 @@ mod tests {
     use super::*;
 
     fn vx(x: f64, y: f64, kind: VertexKind, radius: f64) -> PathVertex {
-        PathVertex { point: [x, y], kind, radius, visible: true }
+        PathVertex {
+            point: [x, y],
+            kind,
+            radius,
+            visible: true,
+        }
     }
 
     #[test]
     fn corners_pass_through() {
-        let v = [vx(0.0, 0.0, VertexKind::Corner, 0.0), vx(10.0, 0.0, VertexKind::Corner, 0.0), vx(10.0, 5.0, VertexKind::Corner, 0.0)];
-        assert_eq!(tessellate(&v, true), vec![[0.0, 0.0], [10.0, 0.0], [10.0, 5.0]]);
+        let v = [
+            vx(0.0, 0.0, VertexKind::Corner, 0.0),
+            vx(10.0, 0.0, VertexKind::Corner, 0.0),
+            vx(10.0, 5.0, VertexKind::Corner, 0.0),
+        ];
+        assert_eq!(
+            tessellate(&v, true),
+            vec![[0.0, 0.0], [10.0, 0.0], [10.0, 5.0]]
+        );
     }
 
     #[test]
@@ -239,7 +301,9 @@ mod tests {
         assert!(dist(pts[1], [8.0, 0.0]) < 1e-9);
         assert!(dist(pts[1 + CURVE_SEGMENTS], [10.0, 2.0]) < 1e-9);
         // Every arc point is 2 from the centre (8, 2).
-        assert!(pts[1..=1 + CURVE_SEGMENTS].iter().all(|p| (dist(*p, [8.0, 2.0]) - 2.0).abs() < 1e-9));
+        assert!(pts[1..=1 + CURVE_SEGMENTS]
+            .iter()
+            .all(|p| (dist(*p, [8.0, 2.0]) - 2.0).abs() < 1e-9));
     }
 
     #[test]
@@ -253,15 +317,23 @@ mod tests {
         ];
         let pts = tessellate(&v, true);
         assert_eq!(pts.len(), 4 * CURVE_SEGMENTS);
-        assert!(pts.iter().all(|p| (dist(*p, [0.0, 0.0]) - 85.0).abs() < 1e-9));
+        assert!(pts
+            .iter()
+            .all(|p| (dist(*p, [0.0, 0.0]) - 85.0).abs() < 1e-9));
     }
 
     #[test]
     fn bezier_stays_inside_control_hull() {
-        let v = [vx(0.0, 0.0, VertexKind::Corner, 0.0), vx(5.0, 10.0, VertexKind::Bezier, 0.0), vx(10.0, 0.0, VertexKind::Corner, 0.0)];
+        let v = [
+            vx(0.0, 0.0, VertexKind::Corner, 0.0),
+            vx(5.0, 10.0, VertexKind::Bezier, 0.0),
+            vx(10.0, 0.0, VertexKind::Corner, 0.0),
+        ];
         let pts = tessellate(&v, false);
         assert_eq!(pts.first(), Some(&[0.0, 0.0]));
         assert_eq!(pts.last(), Some(&[10.0, 0.0]));
-        assert!(pts.iter().any(|p| (p[0] - 5.0).abs() < 1e-9 && (p[1] - 5.0).abs() < 1e-9));
+        assert!(pts
+            .iter()
+            .any(|p| (p[0] - 5.0).abs() < 1e-9 && (p[1] - 5.0).abs() < 1e-9));
     }
 }

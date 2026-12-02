@@ -15,7 +15,11 @@ fn type_name(code: u8) -> String {
 }
 
 #[derive(Parser)]
-#[command(name = "vwx", version, about = "Inspect and reverse engineer Vectorworks .vwx files")]
+#[command(
+    name = "vwx",
+    version,
+    about = "Inspect and reverse engineer Vectorworks .vwx files"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -132,11 +136,17 @@ fn main() -> Result<()> {
             let streams = scan::compressed_streams(&bytes);
             println!("compressed streams: {}", streams.len());
             for s in streams.iter().take(20) {
-                println!("  {:#010x} {:?} {} -> {} bytes", s.offset, s.kind, s.compressed_len, s.decompressed_len);
+                println!(
+                    "  {:#010x} {:?} {} -> {} bytes",
+                    s.offset, s.kind, s.compressed_len, s.decompressed_len
+                );
             }
             let map = scan::entropy_map(&bytes, 4096);
             let high = map.iter().filter(|(_, e)| *e > 7.5).count();
-            println!("entropy: {high}/{} blocks of 4 KiB above 7.5 bits/byte", map.len());
+            println!(
+                "entropy: {high}/{} blocks of 4 KiB above 7.5 bits/byte",
+                map.len()
+            );
             let strings = scan::strings(&bytes, 6);
             println!("strings (>= 6 chars): {}", strings.len());
             for s in strings.iter().take(30) {
@@ -163,7 +173,10 @@ fn main() -> Result<()> {
                 std::fs::create_dir_all(dir)?;
             }
             for s in &streams {
-                println!("{:#010x}\t{:?}\t{}\t{}", s.offset, s.kind, s.compressed_len, s.decompressed_len);
+                println!(
+                    "{:#010x}\t{:?}\t{}\t{}",
+                    s.offset, s.kind, s.compressed_len, s.decompressed_len
+                );
                 if let (Some(dir), false) = (&extract, s.data.is_empty()) {
                     std::fs::write(dir.join(format!("stream_{:08x}.bin", s.offset)), &s.data)?;
                 }
@@ -175,7 +188,12 @@ fn main() -> Result<()> {
                 println!("{off:#010x} {e:5.2} {bar}");
             }
         }
-        Command::Find { file, text, number, epsilon } => {
+        Command::Find {
+            file,
+            text,
+            number,
+            epsilon,
+        } => {
             let bytes = read(&file)?;
             if let Some(t) = text {
                 for o in scan::find_all(&bytes, t.as_bytes()) {
@@ -195,18 +213,42 @@ fn main() -> Result<()> {
         Command::Body { file, out } => {
             let c = Container::parse(&read(&file)?)?;
             std::fs::write(&out, &c.body)?;
-            println!("{:?} body at {:#x}: {} bytes -> {}", c.encoding, c.body_offset, c.body.len(), out.display());
+            println!(
+                "{:?} body at {:#x}: {} bytes -> {}",
+                c.encoding,
+                c.body_offset,
+                c.body.len(),
+                out.display()
+            );
         }
-        Command::Records { file, type_code, strings } => {
+        Command::Records {
+            file,
+            type_code,
+            strings,
+        } => {
             let c = Container::parse(&read(&file)?)?;
             let recs = record::records(&c.body);
             let (list, err) = match recs {
                 Ok(r) => (r, None),
                 Err(e) => (Vec::new(), Some(e)),
             };
-            for r in list.iter().filter(|r| type_code.is_none_or(|t| t == r.type_code)) {
-                let tag = r.fourcc().map(|f| String::from_utf8_lossy(&f).into_owned()).unwrap_or_default();
-                print!("{:#010x}\t{:#7x}\ttype {:3} {:<22}\tidx {:3}\tflags {:#04x}\t{tag}", r.offset, r.len, r.type_code, type_name(r.type_code), r.index, r.flags);
+            for r in list
+                .iter()
+                .filter(|r| type_code.is_none_or(|t| t == r.type_code))
+            {
+                let tag = r
+                    .fourcc()
+                    .map(|f| String::from_utf8_lossy(&f).into_owned())
+                    .unwrap_or_default();
+                print!(
+                    "{:#010x}\t{:#7x}\ttype {:3} {:<22}\tidx {:3}\tflags {:#04x}\t{tag}",
+                    r.offset,
+                    r.len,
+                    r.type_code,
+                    type_name(r.type_code),
+                    r.index,
+                    r.flags
+                );
                 if strings {
                     print!("\t{:?}", r.utf16_strings(3));
                 }
@@ -223,7 +265,10 @@ fn main() -> Result<()> {
             if json {
                 println!("{}", doc.to_json_pretty());
             } else {
-                println!("Vectorworks {}", doc.source.vectorworks_version.as_deref().unwrap_or("?"));
+                println!(
+                    "Vectorworks {}",
+                    doc.source.vectorworks_version.as_deref().unwrap_or("?")
+                );
                 println!("layers ({}):", doc.layers.len());
                 for l in &doc.layers {
                     println!("  {}", l.name);
@@ -238,7 +283,9 @@ fn main() -> Result<()> {
                 }
                 let mut counts = std::collections::BTreeMap::new();
                 for o in &doc.objects {
-                    *counts.entry(format!("{:?}", o.object_type())).or_insert(0usize) += 1;
+                    *counts
+                        .entry(format!("{:?}", o.object_type()))
+                        .or_insert(0usize) += 1;
                 }
                 println!("objects ({}):", doc.objects.len());
                 for (t, n) in counts {
@@ -260,19 +307,32 @@ fn main() -> Result<()> {
             for r in &recs {
                 *counts.entry(r.type_code).or_insert(0usize) += 1;
             }
-            println!("{} records ({:?} body, {} bytes)", recs.len(), c.encoding, c.body.len());
+            println!(
+                "{} records ({:?} body, {} bytes)",
+                recs.len(),
+                c.encoding,
+                c.body.len()
+            );
             for (t, n) in counts {
                 println!("{t:4} {:<24} {n}", type_name(t));
             }
         }
-        Command::Diff { a, b, merge_gap, context } => {
+        Command::Diff {
+            a,
+            b,
+            merge_gap,
+            context,
+        } => {
             let (da, db) = (read(&a)?, read(&b)?);
             let d = diff::diff(&da, &db, merge_gap);
             println!(
                 "A: {} bytes, B: {} bytes, common prefix {} bytes, common suffix {} bytes",
                 d.len_a, d.len_b, d.common_prefix, d.common_suffix
             );
-            println!("changed A: {:#x}+{}  changed B: {:#x}+{}", d.changed_a.offset, d.changed_a.len, d.changed_b.offset, d.changed_b.len);
+            println!(
+                "changed A: {:#x}+{}  changed B: {:#x}+{}",
+                d.changed_a.offset, d.changed_a.len, d.changed_b.offset, d.changed_b.len
+            );
             if d.same_size_regions.is_empty() {
                 let show = |name: &str, bytes: &[u8], r: &diff::Region| {
                     let start = r.offset.saturating_sub(16);
@@ -283,12 +343,21 @@ fn main() -> Result<()> {
                 show("A", &da, &d.changed_a);
                 show("B", &db, &d.changed_b);
             } else {
-                println!("{} changed regions (same size files):", d.same_size_regions.len());
+                println!(
+                    "{} changed regions (same size files):",
+                    d.same_size_regions.len()
+                );
                 for r in &d.same_size_regions {
                     println!("  {:#010x}+{}", r.offset, r.len);
                     let end = (r.offset + r.len).min(da.len());
-                    print!("  A {}", hexdump(&da[r.offset..end.min(r.offset + context)], r.offset));
-                    print!("  B {}", hexdump(&db[r.offset..end.min(r.offset + context)], r.offset));
+                    print!(
+                        "  A {}",
+                        hexdump(&da[r.offset..end.min(r.offset + context)], r.offset)
+                    );
+                    print!(
+                        "  B {}",
+                        hexdump(&db[r.offset..end.min(r.offset + context)], r.offset)
+                    );
                 }
             }
         }

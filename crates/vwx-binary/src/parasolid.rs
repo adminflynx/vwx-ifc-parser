@@ -44,7 +44,10 @@ pub struct Node {
 
 impl Node {
     pub fn get(&self, name: &str) -> Option<&Value> {
-        self.fields.iter().find(|(n, _)| &**n == name).map(|(_, v)| v)
+        self.fields
+            .iter()
+            .find(|(n, _)| &**n == name)
+            .map(|(_, v)| v)
     }
     /// Pointer field (`None` for null or missing).
     pub fn ptr(&self, name: &str) -> Option<u16> {
@@ -149,7 +152,8 @@ pub mod types {
     pub const TRIMMED_CURVE: u16 = 133;
 }
 
-const G5: &str = "node_id:d attributes_groups:p owner:p next:p previous:p geometric_owner:p sense:c";
+const G5: &str =
+    "node_id:d attributes_groups:p owner:p next:p previous:p geometric_owner:p sense:c";
 
 /// Base schema of the node types met so far: `name:kind` with kind a field
 /// code, a count suffix (`f2`) or a `*` prefix for the variable-length field.
@@ -217,8 +221,18 @@ fn parse_schema(text: &str) -> Vec<Field> {
             let (name, k) = f.split_once(':').unwrap();
             let variable = k.starts_with('*');
             let k = k.trim_start_matches('*').as_bytes();
-            let count = std::str::from_utf8(&k[1..]).ok().and_then(|s| s.parse().ok()).unwrap_or(1);
-            Field { name: name.to_string(), kind: Kind { code: k[0], count, variable } }
+            let count = std::str::from_utf8(&k[1..])
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1);
+            Field {
+                name: name.to_string(),
+                kind: Kind {
+                    code: k[0],
+                    count,
+                    variable,
+                },
+            }
         })
         .collect()
 }
@@ -230,7 +244,10 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], XtError> {
-        let s = self.b.get(self.o..self.o + n).ok_or(XtError::Truncated(self.o))?;
+        let s = self
+            .b
+            .get(self.o..self.o + n)
+            .ok_or(XtError::Truncated(self.o))?;
         self.o += n;
         Ok(s)
     }
@@ -260,7 +277,14 @@ impl<'a> Reader<'a> {
         } else {
             b'p'
         };
-        Ok(Field { name, kind: Kind { code, count, variable: false } })
+        Ok(Field {
+            name,
+            kind: Kind {
+                code,
+                count,
+                variable: false,
+            },
+        })
     }
     fn value(&mut self, kind: Kind, n: usize) -> Result<Value, XtError> {
         macro_rules! many {
@@ -286,10 +310,16 @@ impl<'a> Reader<'a> {
 
 /// Does `b` start with a length-prefixed upper-case identifier (a new type)?
 fn looks_like_type_name(b: &[u8]) -> bool {
-    let Some((&n, rest)) = b.split_first() else { return false };
-    let Some(name) = rest.get(..n as usize) else { return false };
+    let Some((&n, rest)) = b.split_first() else {
+        return false;
+    };
+    let Some(name) = rest.get(..n as usize) else {
+        return false;
+    };
     (1..64).contains(&n)
-        && name.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
+        && name
+            .iter()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
         && name.iter().any(|c| c.is_ascii_uppercase())
 }
 
@@ -319,7 +349,9 @@ pub fn parse(b: &[u8]) -> Result<Xt, XtError> {
             let fields = if base.is_none() && count != 0xff && looks_like_type_name(&b[r.o..]) {
                 r.string()?; // name
                 r.string()?; // description
-                let mut fields = (0..count).map(|_| r.field_def()).collect::<Result<Vec<_>, _>>()?;
+                let mut fields = (0..count)
+                    .map(|_| r.field_def())
+                    .collect::<Result<Vec<_>, _>>()?;
                 if r.u8()? != 0 {
                     if let Some(last) = fields.last_mut() {
                         last.kind.variable = true;
@@ -336,7 +368,8 @@ pub fn parse(b: &[u8]) -> Result<Xt, XtError> {
                     match r.u8()? {
                         b'Z' => break,
                         b'C' => {
-                            fields.push(base.get(bi).ok_or(XtError::UnknownType(t, start))?.clone());
+                            fields
+                                .push(base.get(bi).ok_or(XtError::UnknownType(t, start))?.clone());
                             bi += 1;
                         }
                         b'D' => bi += 1,
@@ -350,15 +383,33 @@ pub fn parse(b: &[u8]) -> Result<Xt, XtError> {
             slot.insert(fields);
         }
         let schema = &schemas[&t];
-        let length = if schema.iter().any(|f| f.kind.variable) { r.u32()? as usize } else { 0 };
+        let length = if schema.iter().any(|f| f.kind.variable) {
+            r.u32()? as usize
+        } else {
+            0
+        };
         let index = r.u16()?;
         let mut fields = Vec::with_capacity(schema.len());
         for f in schema {
-            let n = if f.kind.variable { length } else { f.kind.count };
-            let name = names.entry(f.name.clone()).or_insert_with(|| f.name.as_str().into()).clone();
+            let n = if f.kind.variable {
+                length
+            } else {
+                f.kind.count
+            };
+            let name = names
+                .entry(f.name.clone())
+                .or_insert_with(|| f.name.as_str().into())
+                .clone();
             fields.push((name, r.value(f.kind, n)?));
         }
-        xt.nodes.insert(index, Node { node_type: t, index, fields });
+        xt.nodes.insert(
+            index,
+            Node {
+                node_type: t,
+                index,
+                fields,
+            },
+        );
     }
     Ok(xt)
 }

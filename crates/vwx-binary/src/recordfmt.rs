@@ -67,7 +67,10 @@ fn u32_at(d: &[u8], o: usize) -> Option<u32> {
 }
 
 fn utf16_until_nul(d: &[u8]) -> String {
-    let units: Vec<u16> = crate::utf16le_units(d).into_iter().take_while(|&u| u != 0).collect();
+    let units: Vec<u16> = crate::utf16le_units(d)
+        .into_iter()
+        .take_while(|&u| u != 0)
+        .collect();
     String::from_utf16_lossy(&units)
 }
 
@@ -78,7 +81,9 @@ impl Format {
         }
         let d = rec.data;
         let payload = (0x30..0x70).find(|&p| {
-            u32_at(d, p).is_some_and(|n| n > 0 && n < 10_000 && p + 0x10 + n as usize * FIELD_SIZE == d.len())
+            u32_at(d, p).is_some_and(|n| {
+                n > 0 && n < 10_000 && p + 0x10 + n as usize * FIELD_SIZE == d.len()
+            })
         })?;
         let count = u32_at(d, payload)? as usize;
         let fields = (0..count)
@@ -91,19 +96,31 @@ impl Format {
                 }
             })
             .collect();
-        Some(Format { index: u32_at(d, 0x1A)?, payload, fields })
+        Some(Format {
+            index: u32_at(d, 0x1A)?,
+            payload,
+            fields,
+        })
     }
 
     pub fn field_defs(&self) -> Vec<FieldDef> {
         self.fields
             .iter()
-            .map(|f| FieldDef { name: f.name.clone(), field_type: FieldType::from_code(f.type_code), default: None })
+            .map(|f| FieldDef {
+                name: f.name.clone(),
+                field_type: FieldType::from_code(f.type_code),
+                default: None,
+            })
             .collect()
     }
 
     /// Size of the fixed part of the value block.
     fn fixed_size(&self) -> usize {
-        self.fields.iter().map(|f| f.value_offset as usize + slot_size(f.type_code)).max().unwrap_or(0)
+        self.fields
+            .iter()
+            .map(|f| f.value_offset as usize + slot_size(f.type_code))
+            .max()
+            .unwrap_or(0)
     }
 
     /// Decodes a record instance of this format. Returns `(field name, value)`.
@@ -117,7 +134,9 @@ impl Format {
         // field, then the values. VW2018 has no flag bytes. Pick the start
         // that makes every text reference valid.
         let n = self.fields.len();
-        [self.payload + 6 + n, self.payload + 6].into_iter().find_map(|s| self.decode_at(d, s, fixed))
+        [self.payload + 6 + n, self.payload + 6]
+            .into_iter()
+            .find_map(|s| self.decode_at(d, s, fixed))
     }
 
     fn decode_at(&self, d: &[u8], s: usize, fixed: usize) -> Option<Vec<(String, Value)>> {
@@ -129,8 +148,12 @@ impl Format {
         for f in &self.fields {
             let o = s + f.value_offset as usize;
             let v = match FieldType::from_code(f.type_code) {
-                FieldType::Text | FieldType::PopupMenu | FieldType::RadioButton | FieldType::StaticText
-                | FieldType::ClassPopup | FieldType::LayerPopup => {
+                FieldType::Text
+                | FieldType::PopupMenu
+                | FieldType::RadioButton
+                | FieldType::StaticText
+                | FieldType::ClassPopup
+                | FieldType::LayerPopup => {
                     let len = u32_at(d, o)? as usize;
                     let off = u32_at(d, o + 4)? as usize;
                     if off < fixed || !len.is_multiple_of(2) || s + off + len > d.len() {
@@ -142,12 +165,26 @@ impl Format {
                 }
                 FieldType::Boolean => Value::Bool(*d.get(o)? != 0),
                 // Resource and attribute references are 4-byte indices (-1: none).
-                FieldType::Integer | FieldType::Class | FieldType::Material | FieldType::Fill | FieldType::PenStyle
-                | FieldType::Texture | FieldType::Symbol => Value::Int(i32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?) as i64),
+                FieldType::Integer
+                | FieldType::Class
+                | FieldType::Material
+                | FieldType::Fill
+                | FieldType::PenStyle
+                | FieldType::Texture
+                | FieldType::Symbol => {
+                    Value::Int(i32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?) as i64)
+                }
                 FieldType::PenWeight => Value::Int(*d.get(o)? as i64),
-                FieldType::Color => Value::Int(u16::from_le_bytes(d.get(o..o + 2)?.try_into().ok()?) as i64),
-                FieldType::Real | FieldType::CoordDisp | FieldType::CoordLocX | FieldType::CoordLocY
-                | FieldType::Angle | FieldType::Area | FieldType::Volume => {
+                FieldType::Color => {
+                    Value::Int(u16::from_le_bytes(d.get(o..o + 2)?.try_into().ok()?) as i64)
+                }
+                FieldType::Real
+                | FieldType::CoordDisp
+                | FieldType::CoordLocX
+                | FieldType::CoordLocY
+                | FieldType::Angle
+                | FieldType::Area
+                | FieldType::Volume => {
                     let x = f64::from_le_bytes(d.get(o..o + 8)?.try_into().ok()?);
                     if !x.is_finite() {
                         return None;
@@ -167,11 +204,23 @@ impl Format {
 /// Bytes used by one value slot, by field type.
 fn slot_size(type_code: u16) -> usize {
     match FieldType::from_code(type_code) {
-        FieldType::Integer | FieldType::Class | FieldType::Material | FieldType::Fill | FieldType::PenStyle
-        | FieldType::Texture | FieldType::Symbol | FieldType::Other(16) => 4,
+        FieldType::Integer
+        | FieldType::Class
+        | FieldType::Material
+        | FieldType::Fill
+        | FieldType::PenStyle
+        | FieldType::Texture
+        | FieldType::Symbol
+        | FieldType::Other(16) => 4,
         FieldType::Boolean | FieldType::Color => 2,
         FieldType::PenWeight => 1,
-        FieldType::Real | FieldType::CoordDisp | FieldType::CoordLocX | FieldType::CoordLocY | FieldType::Angle | FieldType::Area | FieldType::Volume => 10,
+        FieldType::Real
+        | FieldType::CoordDisp
+        | FieldType::CoordLocX
+        | FieldType::CoordLocY
+        | FieldType::Angle
+        | FieldType::Area
+        | FieldType::Volume => 10,
         _ => 8,
     }
 }
@@ -182,7 +231,9 @@ pub fn pset_properties(values: &[(String, Value)]) -> Vec<(String, Value)> {
     let get = |k: &str| values.iter().find(|(n, _)| n == k).map(|(_, v)| v);
     let mut out = Vec::new();
     for i in 0.. {
-        let (Some(Value::Text(name)), value) = (get(&format!("prm{i}_name")), get(&format!("prm{i}_value"))) else {
+        let (Some(Value::Text(name)), value) =
+            (get(&format!("prm{i}_name")), get(&format!("prm{i}_value")))
+        else {
             if get(&format!("prm{i}_name")).is_none() {
                 break;
             }
@@ -225,7 +276,9 @@ fn typed_ifc_value(t: &str, kind: Option<i64>) -> Value {
             "TRUE" | "True" | "true" => Value::Bool(true),
             _ => Value::Text(t.to_string()),
         },
-        Some(4) | Some(5) => real().filter(|v| v.fract() == 0.0 && v.abs() < 9e15).map_or_else(|| Value::Text(t.to_string()), |v| Value::Int(v as i64)),
+        Some(4) | Some(5) => real()
+            .filter(|v| v.fract() == 0.0 && v.abs() < 9e15)
+            .map_or_else(|| Value::Text(t.to_string()), |v| Value::Int(v as i64)),
         Some(1) | Some(7) | Some(8) => Value::Text(t.to_string()),
         _ => parse_ifc_text(t),
     }
@@ -254,10 +307,16 @@ mod tests {
     fn ifc_values_follow_their_type() {
         assert_eq!(typed_ifc_value("-1", Some(16387)), Value::Bool(true));
         assert_eq!(typed_ifc_value("0", Some(3)), Value::Bool(false));
-        assert_eq!(typed_ifc_value("774.69999", Some(2)), Value::Real(774.69999));
+        assert_eq!(
+            typed_ifc_value("774.69999", Some(2)),
+            Value::Real(774.69999)
+        );
         assert_eq!(typed_ifc_value("8.0000000000", Some(5)), Value::Int(8));
         assert_eq!(typed_ifc_value("11", Some(7)), Value::Text("11".into()));
-        assert_eq!(typed_ifc_value("GUARDRAIL", Some(8)), Value::Text("GUARDRAIL".into()));
+        assert_eq!(
+            typed_ifc_value("GUARDRAIL", Some(8)),
+            Value::Text("GUARDRAIL".into())
+        );
         assert_eq!(typed_ifc_value("12", None), Value::Int(12));
     }
 
@@ -272,7 +331,14 @@ mod tests {
     }
 
     fn rec(type_code: u8, data: &[u8]) -> RawRecord<'_> {
-        RawRecord { offset: 0, len: data.len(), type_code, index: data[0x1A], flags: 0, data }
+        RawRecord {
+            offset: 0,
+            len: data.len(),
+            type_code,
+            index: data[0x1A],
+            flags: 0,
+            data,
+        }
     }
 
     #[test]
@@ -297,7 +363,10 @@ mod tests {
         r.extend(10u32.to_le_bytes());
         r.extend(3u16.to_le_bytes());
         r.extend([1u8; 3]);
-        let name: Vec<u8> = "IsExternal".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let name: Vec<u8> = "IsExternal"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
         let val: Vec<u8> = "1".encode_utf16().flat_map(u16::to_le_bytes).collect();
         r.extend((name.len() as u32).to_le_bytes());
         r.extend(20u32.to_le_bytes());
@@ -307,8 +376,14 @@ mod tests {
         r.extend(&name);
         r.extend(&val);
         let vals = fmt.values(&rec(RECORD_TYPE, &r)).unwrap();
-        assert_eq!(vals[0], ("prm0_name".into(), Value::Text("IsExternal".into())));
+        assert_eq!(
+            vals[0],
+            ("prm0_name".into(), Value::Text("IsExternal".into()))
+        );
         // prm0_type 3: a boolean.
-        assert_eq!(pset_properties(&vals), vec![("IsExternal".into(), Value::Bool(true))]);
+        assert_eq!(
+            pset_properties(&vals),
+            vec![("IsExternal".into(), Value::Bool(true))]
+        );
     }
 }

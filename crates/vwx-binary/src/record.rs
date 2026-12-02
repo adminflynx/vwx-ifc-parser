@@ -43,7 +43,8 @@ pub struct RawRecord<'a> {
 impl<'a> RawRecord<'a> {
     /// FourCC of an auxiliary data record (bytes as stored, e.g. "TDMD").
     pub fn fourcc(&self) -> Option<[u8; 4]> {
-        (self.type_code == AUX_DATA_TYPE && self.data.len() >= 0x54).then(|| self.data[0x50..0x54].try_into().unwrap())
+        (self.type_code == AUX_DATA_TYPE && self.data.len() >= 0x54)
+            .then(|| self.data[0x50..0x54].try_into().unwrap())
     }
 
     /// Printable UTF-16LE strings in the record, at least `min_len` chars long.
@@ -87,10 +88,21 @@ pub fn records(body: &[u8]) -> Result<Vec<RawRecord<'_>>, RecordError> {
             .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
             .unwrap_or(0);
         if len < RECORD_HEADER_LEN || i + len > body.len() {
-            return Err(RecordError { offset: i, len, body_len: body.len() });
+            return Err(RecordError {
+                offset: i,
+                len,
+                body_len: body.len(),
+            });
         }
         let data = &body[i..i + len];
-        out.push(RawRecord { offset: i, len, type_code: data[0x19], index: data[0x1A], flags: data[0x1F], data });
+        out.push(RawRecord {
+            offset: i,
+            len,
+            type_code: data[0x19],
+            index: data[0x1A],
+            flags: data[0x1F],
+            data,
+        });
         i += len;
     }
     Ok(out)
@@ -116,7 +128,12 @@ mod tests {
         body[0x50..0x54].copy_from_slice(b"NCLS");
         body.extend(rec(0xbc, 94, 2));
         let mut layer = rec(0x40, 31, 1);
-        layer[0x22..0x2C].copy_from_slice(&"Capa1".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+        layer[0x22..0x2C].copy_from_slice(
+            &"Capa1"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
         body.extend(layer);
 
         let r = records(&body).unwrap();
