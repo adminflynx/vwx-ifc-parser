@@ -312,6 +312,10 @@ pub struct Object {
     /// middle plane.
     #[serde(default)]
     pub components: Vec<WallComponent>,
+    /// Name of the [`Style`] the object uses, when known (walls only: how a
+    /// slab or a roof names its style is not known yet).
+    #[serde(default)]
+    pub style: Option<String>,
 }
 
 /// One layer of a wall. Offsets are signed distances from the wall axis in

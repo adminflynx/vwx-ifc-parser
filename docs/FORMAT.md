@@ -647,6 +647,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 |---|---|---|
 | 2026-11-30 | 19 con Data Manager | `prmN_type`: byte bajo = tipo de valor (real, booleano 0/−1, entero, texto, enumeración); valores IFC tipados. XML `CustomPSetsData` (38 conjuntos, 912 propiedades). |
 | 2026-11-30 | marionette, SkatePark2 | Estilos con nombre y sus capas en `Document::styles`: 6 de losa y 30 de muro en el corpus. Techo 83: caras 71 hijas, cada una con una 71 duplicada. Referencia losa → estilo no encontrada. |
+| 2026-12-02 | corpus | Estilo de cada muro (u32 en 0xF7 del registro del muro, rev ≥ 2021) en `Object::style`: 144 de 349 muros. Losas y techos siguen sin referencia al estilo. |
 | 2026-11-30 | 55 VW2018+ | Visibilidad de capas (0xD8 / 0xCC) y clases (0xB6 / 0xAE): 56 capas y 76 clases ocultas. |
 | 2026-11-30 | 55 VW2018+, WallTest, bedlam | Unidades de pantalla en el bloque de prefijo (0x118 / 0x10C): factor, nombre y marca, 55/55. Georreferencia (`GRef`): latitud, longitud, x, y proyectadas, WKT y EPSG (10 archivos). |
 | 2026-11-30 | 76 públicos (897164 registros) | Cabecera de registro: 0x04/0x0C/0x22/0x30 siempre cero, 0x10 = dirección de la lista de hijos (presente en el 99,7 % de los registros con hijos), nibble bajo de 0x2F = objeto gráfico (1) o registro de datos (2), 0x32 marcado en los objetos de la capa de corte de Payne. |

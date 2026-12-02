@@ -384,6 +384,7 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                     },
                     opening: None,
                     components: Vec::new(),
+                    style: None,
                 });
             }
             _ => {}
@@ -614,7 +615,7 @@ fn attach_components(doc: &mut Document, recs: &[RawRecord<'_>], parent: &[Optio
     const SLAB_STYLE: u8 = 107;
     const ROOF_STYLE: u8 = 102;
     let mut own: BTreeMap<usize, Vec<vwx_model::WallComponent>> = BTreeMap::new();
-    let mut styles: BTreeMap<u32, Vec<vwx_model::WallComponent>> = BTreeMap::new();
+    let mut styles: BTreeMap<u32, (Option<String>, Vec<vwx_model::WallComponent>)> = BTreeMap::new();
     for (i, r) in recs.iter().enumerate().filter(|(_, r)| r.type_code == COMPONENTS) {
         let Some(p) = parent[i] else { continue };
         let Some(list) = wall_components(r, names) else { continue };
@@ -635,11 +636,12 @@ fn attach_components(doc: &mut Document, recs: &[RawRecord<'_>], parent: &[Optio
                     _ => vwx_model::StyleKind::Roof,
                 };
                 // The unnamed styles are the document defaults.
-                if let Some(name) = names.get(name_index(&recs[p])) {
-                    doc.styles.push(vwx_model::Style { name: name.to_string(), kind, components: list.clone() });
+                let name = names.get(name_index(&recs[p])).map(|n| n.to_string());
+                if let Some(name) = &name {
+                    doc.styles.push(vwx_model::Style { name: name.clone(), kind, components: list.clone() });
                 }
                 if kind == vwx_model::StyleKind::Wall {
-                    styles.insert(name_index(&recs[p]), list);
+                    styles.insert(name_index(&recs[p]), (name, list));
                 }
             }
             _ => {}
@@ -655,7 +657,10 @@ fn attach_components(doc: &mut Document, recs: &[RawRecord<'_>], parent: &[Optio
             .then(|| r.data.get(0xF7..0xFB).map(|b| u32::from_le_bytes(b.try_into().unwrap())))
             .flatten()
             .and_then(|k| styles.get(&k));
-        if let Some(list) = own.remove(&i).or_else(|| style.cloned()) {
+        if let Some(o) = doc.objects.get_mut(oi) {
+            o.style = style.and_then(|(name, _)| name.clone());
+        }
+        if let Some(list) = own.remove(&i).or_else(|| style.map(|(_, list)| list.clone())) {
             if let Some(o) = doc.objects.get_mut(oi) {
                 o.components = list;
             }
