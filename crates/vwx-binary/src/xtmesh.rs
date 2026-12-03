@@ -816,7 +816,10 @@ impl Builder<'_> {
             if (cand.is_empty() && centres.is_empty()) || t.len() > budget {
                 break;
             }
-            cand.sort_by(|x, y| y.0.total_cmp(&x.0));
+            // By deviation, then by edge: `edges` is a HashMap whose order
+            // changes from one process to the next, and the same file has to
+            // give the same mesh.
+            cand.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
             let mut touched = vec![false; t.len()];
             let mut extra: Vec<[usize; 3]> = Vec::new();
             for (ti, c2, c3) in centres {
