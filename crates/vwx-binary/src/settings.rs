@@ -155,7 +155,9 @@ fn utf16_from(d: &[u8], head: &str) -> Option<String> {
     let head: Vec<u8> = head.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let at = d.windows(head.len()).position(|w| w == head.as_slice())?;
     let units: Vec<u16> = d[at..]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .take_while(|&u| u != 0)
         .collect();

@@ -816,7 +816,10 @@ impl Builder<'_> {
             if (cand.is_empty() && centres.is_empty()) || t.len() > budget {
                 break;
             }
-            cand.sort_by(|x, y| y.0.total_cmp(&x.0));
+            // By deviation, then by edge: `edges` is a HashMap whose order
+            // changes from one process to the next, and the same file has to
+            // give the same mesh.
+            cand.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
             let mut touched = vec![false; t.len()];
             let mut extra: Vec<[usize; 3]> = Vec::new();
             for (ti, c2, c3) in centres {
@@ -1151,7 +1154,9 @@ pub fn cache_polylines(record: &[u8]) -> Vec<Vec<P3>> {
         return Vec::new();
     };
     let verts: Vec<P3> = vs
-        .chunks_exact(24)
+        .as_chunks::<24>()
+        .0
+        .iter()
         .map(|c| {
             let f = |i: usize| f64::from_le_bytes(c[i..i + 8].try_into().unwrap());
             [f(0), f(8), f(16)]
@@ -1160,7 +1165,7 @@ pub fn cache_polylines(record: &[u8]) -> Vec<Vec<P3>> {
     let mut out = Vec::new();
     for tag in [13u16, 14] {
         let Some(pl) = sec.get(&tag) else { continue };
-        for e in pl.chunks_exact(6) {
+        for e in pl.as_chunks::<6>().0 {
             let n = u16::from_le_bytes([e[0], e[1]]) as usize;
             let s = u32::from_le_bytes([e[2], e[3], e[4], e[5]]) as usize;
             if let Some(p) = verts.get(s..s + n) {
