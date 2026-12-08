@@ -367,6 +367,27 @@ pub struct Object {
     /// slab or a roof names its style is not known yet).
     #[serde(default)]
     pub style: Option<String>,
+    /// The numbers a straight wall keeps in its own record, exactly as
+    /// stored, so a writer can put them back bit for bit (the plan line and
+    /// the heights the model gives are recomputed from them in metres).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_record: Option<WallRecord>,
+    /// Absolute z of the base a slab (type 71) keeps in its record, as
+    /// stored (the model keeps it relative to the layer, in `transform`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slab_base: Option<f64>,
+}
+
+/// What a straight wall (type 68) stores in its record, in document units:
+/// its line in plan (x, y), its thickness and the absolute z of its top and
+/// its bottom.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct WallRecord {
+    pub start: [f64; 2],
+    pub end: [f64; 2],
+    pub thickness: f64,
+    pub top: f64,
+    pub bottom: f64,
 }
 
 /// One layer of a wall. Offsets are signed distances from the wall axis in

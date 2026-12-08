@@ -124,7 +124,7 @@ fn snappy_chunks(rest: &[u8]) -> Option<Vec<&[u8]>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Builds a minimal file: real header layout, `rev`-byte prefix, given body bytes.

@@ -950,3 +950,114 @@ fn viewports_sit_on_sheets_with_scale_crop_and_visibility() {
         "{with_layers}/{n}, {crop_fits}/{plan_crops}"
     );
 }
+
+#[test]
+fn saving_an_unchanged_file_gives_the_same_bytes() {
+    use vwx_binary::write::VwxFile;
+    let mut checked = 0;
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(file) = VwxFile::open(&bytes) else {
+            continue;
+        };
+        assert!(file.to_bytes() == bytes, "{}", f.display());
+        // The parents the writer computes are the reader's.
+        let c = vwx_binary::Container::parse(&bytes).unwrap();
+        let recs = vwx_binary::records(&c.body).unwrap();
+        assert_eq!(
+            file.parents(),
+            vwx_binary::document::parents(&recs),
+            "{}",
+            f.display()
+        );
+        checked += 1;
+    }
+    eprintln!("saved {checked} files unchanged");
+}
+
+#[test]
+fn object_records_name_the_objects_of_the_document() {
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(c) = vwx_binary::Container::parse(&bytes) else {
+            continue;
+        };
+        let Ok(recs) = vwx_binary::records(&c.body) else {
+            continue;
+        };
+        let doc = vwx_binary::document::build(&c, None).unwrap();
+        // The document drops some objects after building (slab profiles
+        // folded into their slab); every one it keeps has its record.
+        let ids: std::collections::HashSet<String> = vwx_binary::document::object_records(&recs)
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect();
+        for o in &doc.objects {
+            assert!(ids.contains(&o.id), "{} {}", f.display(), o.id);
+        }
+    }
+}
+
+#[test]
+fn record_values_encode_back_to_their_bytes() {
+    use vwx_binary::recordfmt::{Format, RECORD_TYPE};
+    let (mut same, mut total, mut changed) = (0usize, 0usize, 0usize);
+    for f in corpus() {
+        let bytes = std::fs::read(&f).unwrap();
+        let Ok(c) = vwx_binary::Container::parse(&bytes) else {
+            continue;
+        };
+        let Ok(recs) = vwx_binary::records(&c.body) else {
+            continue;
+        };
+        let formats: std::collections::HashMap<u32, Format> = recs
+            .iter()
+            .filter_map(Format::parse)
+            .map(|f| (f.index, f))
+            .collect();
+        let Some(p) = formats.values().next().map(|f| f.payload) else {
+            continue;
+        };
+        for r in recs.iter().filter(|r| r.type_code == RECORD_TYPE) {
+            let Some(idx) = r
+                .data
+                .get(p..p + 4)
+                .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            else {
+                continue;
+            };
+            let Some(fmt) = formats.get(&idx) else {
+                continue;
+            };
+            let Some(values) = fmt.values(r) else {
+                continue;
+            };
+            total += 1;
+            let enc = fmt.encode(r.data, &values).unwrap();
+            if enc == r.data {
+                same += 1;
+            }
+            // Rewriting every value with itself gives the same bytes; writing
+            // a longer text reads back.
+            if let Some((n, v)) = values
+                .iter()
+                .find(|(_, v)| matches!(v, vwx_model::Value::Text(_)))
+            {
+                let t = vwx_model::Value::Text(format!(
+                    "{}x",
+                    match v {
+                        vwx_model::Value::Text(t) => t,
+                        _ => unreachable!(),
+                    }
+                ));
+                let enc = fmt.encode(r.data, &[(n.clone(), t.clone())]).unwrap();
+                let back = vwx_binary::RawRecord { data: &enc, ..*r };
+                let got = fmt.values(&back).unwrap();
+                assert_eq!(got.iter().find(|(m, _)| m == n).map(|(_, v)| v), Some(&t));
+                changed += 1;
+            }
+        }
+    }
+    eprintln!("record values re-encoded byte for byte: {same}/{total}; text rewrites read back: {changed}");
+    assert!(same * 100 >= total * 99, "{same}/{total}");
+}

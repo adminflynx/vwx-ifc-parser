@@ -395,6 +395,26 @@ pub fn decode_all(rec: &RawRecord<'_>, format_revision: u32) -> Vec<Geometry> {
     decode(rec, format_revision).into_iter().collect()
 }
 
+/// The numbers a straight wall stores, as stored (see [`wall_stored`]).
+pub fn wall_record(rec: &RawRecord<'_>, format_revision: u32) -> Option<vwx_model::WallRecord> {
+    if rec.type_code != WALL {
+        return None;
+    }
+    let (s, t, h) = if is_2021(format_revision) {
+        (0x9E, 0xBF, 0xC7)
+    } else {
+        (0x90, 0xB0, 0xB8)
+    };
+    let d = rec.data;
+    Some(vwx_model::WallRecord {
+        start: [f64_at(d, s)?, f64_at(d, s + 8)?],
+        end: [f64_at(d, s + 16)?, f64_at(d, s + 24)?],
+        thickness: f64_at(d, t)?,
+        top: f64_at(d, h)?,
+        bottom: f64_at(d, h + 8)?,
+    })
+}
+
 /// Absolute z of a wall's base (see [`wall_stored`]).
 pub fn wall_bottom(rec: &RawRecord<'_>, format_revision: u32) -> Option<f64> {
     match rec.type_code {
