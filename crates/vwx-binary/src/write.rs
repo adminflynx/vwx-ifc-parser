@@ -615,23 +615,33 @@ pub fn set_extrusion(r: &mut [u8], format_revision: u32, depth: f64, base: Optio
 /// A polygon (type 5) through `points` (plan x, y, document units), made from
 /// another polygon record: its header, the new vertices (stored y, x) and its
 /// box, then whatever followed the old vertices.
+///
+/// Any other 2D object (a rectangle, an oval…) works as `template` too: its
+/// header up to the box is kept and a closed polygon starts after it, as
+/// every polygon of the samples does (the flag bytes `00 00 00 00 00 01`,
+/// `00 01` before VW2021, and nothing after the vertices).
 pub fn polygon_record(
     template: &[u8],
     format_revision: u32,
     points: &[[f64; 2]],
 ) -> Option<Vec<u8>> {
-    if template.get(0x19) != Some(&crate::geometry::POLYGON)
-        || points.len() < 2
-        || points.len() > u16::MAX as usize
-    {
+    if points.len() < 2 || points.len() > u16::MAX as usize {
         return None;
     }
     let g = crate::geometry::geometry_offset(format_revision);
-    let (count_at, verts_at) = if format_revision >= crate::geometry::REVISION_2021 {
+    let new = format_revision >= crate::geometry::REVISION_2021;
+    let (count_at, verts_at) = if new {
         (g + 0x26, g + 0x28)
     } else {
         (g + 0x22, g + 0x24)
     };
+    if template.get(0x19) != Some(&crate::geometry::POLYGON) {
+        let mut t = template.get(..g + 0x20)?.to_vec();
+        t[0x19] = crate::geometry::POLYGON;
+        t.extend_from_slice(if new { &[0, 0, 0, 0, 0, 1] } else { &[0, 1] });
+        t.extend_from_slice(&0u16.to_le_bytes());
+        return polygon_record(&t, format_revision, points);
+    }
     let n_old = u16::from_le_bytes(template.get(count_at..count_at + 2)?.try_into().ok()?) as usize;
     let tail_at = verts_at + 16 * n_old;
     let tail = template.get(tail_at..)?;
