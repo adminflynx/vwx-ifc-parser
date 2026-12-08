@@ -20,7 +20,9 @@ pub mod recordfmt;
 pub mod scan;
 pub mod settings;
 pub mod viewport;
+pub mod write;
 pub mod xtmesh;
+pub mod xtwrite;
 
 /// Little-endian UTF-16 code units of `bytes` (a trailing odd byte is ignored).
 pub fn utf16le_units(bytes: &[u8]) -> Vec<u16> {

@@ -201,6 +201,156 @@ impl Format {
     }
 }
 
+impl Format {
+    /// Start of the value block of a record of this format (see [`values`]).
+    fn value_start(&self, d: &[u8]) -> Option<usize> {
+        let fixed = self.fixed_size();
+        let n = self.fields.len();
+        [self.payload + 6 + n, self.payload + 6]
+            .into_iter()
+            .find(|&s| self.decode_at(d, s, fixed).is_some())
+    }
+
+    /// The record data `d` with the values in `set` (by field name) written
+    /// over its own. Fields not in `set` keep their value. Texts live in a
+    /// heap after the fixed slots; each keeps its place in the heap (and
+    /// whatever lies between texts stays), only shifted by the texts before
+    /// it that changed length. Returns `None` if `d` is not a record of this
+    /// format or a value does not fit its field type.
+    pub fn encode(&self, d: &[u8], set: &[(String, Value)]) -> Option<Vec<u8>> {
+        let s = self.value_start(d)?;
+        let fixed = self.fixed_size();
+        self.decode_at(d, s, fixed)?;
+        // A name used by several fields reads as the last one (the model
+        // keeps values by name), so a value goes to that one.
+        let new = |f: &Field| {
+            let last = self.fields.iter().rev().find(|g| g.name == f.name);
+            if !last.is_some_and(|g| std::ptr::eq(g, f)) {
+                return None;
+            }
+            set.iter().rev().find(|(n, _)| *n == f.name).map(|(_, v)| v)
+        };
+        let mut out = d.to_vec();
+        for f in self.fields.iter().filter(|f| !is_text(f.type_code)) {
+            let o = s + f.value_offset as usize;
+            let Some(v) = new(f) else { continue };
+            match FieldType::from_code(f.type_code) {
+                FieldType::Boolean => out[o] = matches!(v, Value::Bool(true)) as u8,
+                FieldType::Integer
+                | FieldType::Class
+                | FieldType::Material
+                | FieldType::Fill
+                | FieldType::PenStyle
+                | FieldType::Texture
+                | FieldType::Symbol => {
+                    let x = as_i64(v)? as i32;
+                    out[o..o + 4].copy_from_slice(&x.to_le_bytes());
+                }
+                FieldType::PenWeight => out[o] = as_i64(v)? as u8,
+                FieldType::Color => {
+                    out[o..o + 2].copy_from_slice(&(as_i64(v)? as u16).to_le_bytes())
+                }
+                FieldType::Real
+                | FieldType::CoordDisp
+                | FieldType::CoordLocX
+                | FieldType::CoordLocY
+                | FieldType::Angle
+                | FieldType::Area
+                | FieldType::Volume => {
+                    let x = match v {
+                        Value::Real(x) => *x,
+                        Value::Int(i) => *i as f64,
+                        _ => return None,
+                    };
+                    out[o..o + 8].copy_from_slice(&x.to_le_bytes());
+                }
+                _ => {}
+            }
+        }
+        // Texts in heap order (ties in field order).
+        let mut texts: Vec<(usize, usize, usize, Option<Vec<u8>>)> = self
+            .fields
+            .iter()
+            .filter(|f| is_text(f.type_code))
+            .filter_map(|f| {
+                let o = s + f.value_offset as usize;
+                let bytes = new(f).map(|v| {
+                    value_text(v)
+                        .encode_utf16()
+                        .flat_map(|u| u.to_le_bytes())
+                        .collect::<Vec<u8>>()
+                });
+                Some((u32_at(d, o + 4)? as usize, o, u32_at(d, o)? as usize, bytes))
+            })
+            .collect();
+        texts.sort_by_key(|t| t.0);
+        if texts.iter().all(|t| t.3.is_none()) {
+            return Some(out);
+        }
+        let start = texts.first().map_or(fixed, |t| t.0.max(fixed));
+        let mut heap = Vec::new();
+        let mut pos = start;
+        for (off, slot, len, bytes) in &texts {
+            if *off > pos {
+                heap.extend_from_slice(&d[s + pos..s + off]);
+                pos = *off;
+            }
+            if *off < pos {
+                // Shares bytes with the text before: keep it that way.
+                if bytes.is_some() {
+                    return None;
+                }
+                let at = start + heap.len() - (pos - off);
+                out[slot + 4..slot + 8].copy_from_slice(&(at as u32).to_le_bytes());
+                pos = pos.max(off + len);
+                continue;
+            }
+            let at = start + heap.len();
+            let b = bytes
+                .clone()
+                .unwrap_or_else(|| d[s + off..s + off + len].to_vec());
+            out[*slot..slot + 4].copy_from_slice(&(b.len() as u32).to_le_bytes());
+            out[slot + 4..slot + 8].copy_from_slice(&(at as u32).to_le_bytes());
+            heap.extend_from_slice(&b);
+            pos = off + len;
+        }
+        out.truncate(s + start);
+        out.extend_from_slice(&heap);
+        out.extend_from_slice(&d[s + pos..]);
+        Some(out)
+    }
+}
+
+fn is_text(type_code: u16) -> bool {
+    matches!(
+        FieldType::from_code(type_code),
+        FieldType::Text
+            | FieldType::PopupMenu
+            | FieldType::RadioButton
+            | FieldType::StaticText
+            | FieldType::ClassPopup
+            | FieldType::LayerPopup
+    )
+}
+
+fn as_i64(v: &Value) -> Option<i64> {
+    match v {
+        Value::Int(i) => Some(*i),
+        Value::Bool(b) => Some(*b as i64),
+        Value::Real(x) if x.fract() == 0.0 => Some(*x as i64),
+        _ => None,
+    }
+}
+
+fn value_text(v: &Value) -> String {
+    match v {
+        Value::Text(t) => t.clone(),
+        Value::Int(i) => i.to_string(),
+        Value::Real(x) => x.to_string(),
+        Value::Bool(b) => b.to_string(),
+    }
+}
+
 /// Bytes used by one value slot, by field type.
 fn slot_size(type_code: u16) -> usize {
     match FieldType::from_code(type_code) {
@@ -255,6 +405,89 @@ pub fn pset_properties(values: &[(String, Value)]) -> Vec<(String, Value)> {
         out.push((name.clone(), value));
     }
     out
+}
+
+/// The values to write in a `prmN_*` record (as read by
+/// [`pset_properties`]) so that it reads as `props`, in their order: each
+/// property goes to the slot that already has its name, or to a free slot
+/// (empty name); a named slot whose property is not in `props` is emptied.
+/// Returns the values and how many properties found no slot.
+pub fn pset_updates(
+    values: &[(String, Value)],
+    props: &[(String, Value)],
+) -> (Vec<(String, Value)>, usize) {
+    let get = |k: &str| values.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v);
+    let mut slots: Vec<(usize, String, Option<i64>, String)> = Vec::new();
+    for i in 0.. {
+        let Some(name) = get(&format!("prm{i}_name")) else {
+            break;
+        };
+        let name = match name {
+            Value::Text(t) => t.clone(),
+            _ => continue,
+        };
+        let kind = match get(&format!("prm{i}_type")) {
+            Some(Value::Int(t)) => Some(*t),
+            Some(Value::Text(t)) => t.parse().ok(),
+            _ => None,
+        };
+        let old = match get(&format!("prm{i}_value")) {
+            Some(Value::Text(t)) => t.clone(),
+            _ => String::new(),
+        };
+        slots.push((i, name, kind, old));
+    }
+    let mut out = Vec::new();
+    let mut used = vec![false; slots.len()];
+    let mut missing = Vec::new();
+    for (name, v) in props {
+        match slots.iter().position(|s| &s.1 == name) {
+            Some(k) if !used[k] => {
+                used[k] = true;
+                let (i, _, kind, old) = &slots[k];
+                out.push((
+                    format!("prm{i}_value"),
+                    Value::Text(ifc_text(v, *kind, old)),
+                ));
+            }
+            _ => missing.push((name, v)),
+        }
+    }
+    for (k, s) in slots.iter().enumerate() {
+        if !used[k] && !s.1.is_empty() {
+            used[k] = true;
+            out.push((format!("prm{}_name", s.0), Value::Text(String::new())));
+        }
+    }
+    let mut left = 0;
+    for (name, v) in missing {
+        match (0..slots.len()).find(|&k| !used[k] && slots[k].1.is_empty()) {
+            Some(k) => {
+                used[k] = true;
+                let i = slots[k].0;
+                out.push((format!("prm{i}_name"), Value::Text(name.clone())));
+                out.push((format!("prm{i}_value"), Value::Text(ifc_text(v, None, ""))));
+            }
+            None => left += 1,
+        }
+    }
+    (out, left)
+}
+
+/// The text of an IFC property value: the stored text `old` if it already
+/// reads as `v`, else `v` written the way its type stores it.
+pub fn ifc_text(v: &Value, kind: Option<i64>, old: &str) -> String {
+    if typed_ifc_value(old, kind) == *v {
+        return old.to_string();
+    }
+    match (v, kind.map(|k| k & 0xFF)) {
+        (Value::Bool(b), Some(3)) => if *b { "-1" } else { "0" }.to_string(),
+        (Value::Bool(b), _) => if *b { "TRUE" } else { "FALSE" }.to_string(),
+        (Value::Int(i), Some(5)) => format!("{i}.0000000000"),
+        (Value::Int(i), _) => i.to_string(),
+        (Value::Real(x), _) => x.to_string(),
+        (Value::Text(t), _) => t.clone(),
+    }
 }
 
 /// Value of an IFC property from its text and its `prmN_type`. The low byte

@@ -1117,11 +1117,9 @@ fn ear_clip(mut poly: Vec<(P2, u32)>, narrow: bool) -> Vec<[(P2, u32); 3]> {
 /// Sections of a solid cache record (type 114): a directory of 14
 /// `{u16 tag, u32 offset}` entries (0xFFFF = free) relative to itself, after
 /// a `{u16, u32 total}` header; the data starts 0x5A after the directory. Tag 0 = vertices, 13/14 = wireframe
-/// polylines, 19 = the Parasolid XT stream.
+/// polylines, 19 (16 in older files) = the Parasolid XT stream.
 pub fn cache_sections(record: &[u8]) -> Option<HashMap<u16, &[u8]>> {
-    let end = record.len().min(0x80);
-    let base =
-        (0x30..end.saturating_sub(6)).find(|&k| record[k..k + 6] == [0, 0, 0x5a, 0, 0, 0])?;
+    let base = cache_directory(record)?;
     let rd = |o: usize| -> Option<(u16, usize)> {
         let b = record.get(o..o + 6)?;
         Some((
@@ -1143,6 +1141,14 @@ pub fn cache_sections(record: &[u8]) -> Option<HashMap<u16, &[u8]>> {
         }
     }
     Some(out)
+}
+
+/// Offset of the section directory of a solid cache record: its first entry
+/// is the section at 0x5A.
+pub fn cache_directory(record: &[u8]) -> Option<usize> {
+    let end = record.len().min(0x80);
+    (0x30..end.saturating_sub(6))
+        .find(|&k| record[k + 1] == 0 && record[k + 2..k + 6] == [0x5a, 0, 0, 0])
 }
 
 /// Wireframe polylines of a solid cache record, in mm.

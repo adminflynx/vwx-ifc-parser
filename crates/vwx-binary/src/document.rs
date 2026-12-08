@@ -261,6 +261,40 @@ pub fn parents(recs: &[RawRecord<'_>]) -> Vec<Option<usize>> {
     out
 }
 
+/// Record index of every object [`build`] makes, with its id, in the order
+/// of `Document::objects`. Lets a writer find the record of an object.
+pub fn object_records(recs: &[RawRecord<'_>]) -> Vec<(usize, String)> {
+    let mut used = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (i, r) in recs.iter().enumerate() {
+        if is_end_marker(r)
+            || r.type_code == crate::viewport::VIEWPORT
+            || r.type_code == SOLID_CACHE
+            || r.type_code == crate::geometry::MESH_FACE
+        {
+            continue;
+        }
+        let t = ObjectType::from_code(r.type_code as u16);
+        if matches!(
+            t,
+            ObjectType::Layer
+                | ObjectType::SymbolDefinition
+                | ObjectType::ClassDefinition
+                | ObjectType::RecordFormat
+                | ObjectType::Record
+        ) || !is_model_object(t)
+        {
+            continue;
+        }
+        let id = match object_uuid(r) {
+            Some(u) if used.insert(u.clone()) => u,
+            _ => format!("rec{:08x}", r.offset),
+        };
+        out.push((i, id));
+    }
+    out
+}
+
 pub fn build(container: &Container, file_name: Option<String>) -> Result<Document, RecordError> {
     let recs = records(&container.body)?;
     let names = NameTable::from_records(&recs);
@@ -491,6 +525,8 @@ pub fn build(container: &Container, file_name: Option<String>) -> Result<Documen
                     opening: None,
                     components: Vec::new(),
                     style: None,
+                    wall_record: None,
+                    slab_base: None,
                 });
             }
             _ => {}
@@ -739,6 +775,9 @@ pub fn wall_components(
     names: &NameTable,
 ) -> Option<Vec<vwx_model::WallComponent>> {
     let d = r.data;
+    let (count_at, size, k, _) = component_layout(d)?;
+    let n = u16::from_le_bytes(d.get(count_at..count_at + 2)?.try_into().ok()?) as usize;
+    let first = count_at + 2;
     let f = |o: usize| {
         d.get(o..o + 8)
             .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
@@ -747,6 +786,43 @@ pub fn wall_components(
     let u32_at = |o: usize| {
         d.get(o..o + 4)
             .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+    };
+    let base = |i: usize| first + i * size;
+    let name_of = |o: usize| {
+        u32_at(o)
+            .filter(|&v| v > 0)
+            .and_then(|v| names.get(v))
+            .map(str::to_string)
+    };
+    Some(
+        (0..n)
+            .map(|i| {
+                let b = base(i);
+                let units: Vec<u16> = crate::utf16le_units(&d[b..b + 0x80])
+                    .into_iter()
+                    .take_while(|&u| u != 0)
+                    .collect();
+                vwx_model::WallComponent {
+                    name: String::from_utf16_lossy(&units),
+                    class: name_of(b + k - 8),
+                    material: name_of(b + k - 4),
+                    function: u16::from_le_bytes([d[b + k - 10], d[b + k - 9]]),
+                    outer: f(b + k).unwrap(),
+                    inner: f(b + k + 8).unwrap(),
+                }
+            })
+            .collect(),
+    )
+}
+
+/// Where a component list (type 69) keeps its components: the offset of the
+/// u16 count, the size of each component, the position of its outer offset
+/// within it and the bytes after the last one (see [`wall_components`]).
+pub fn component_layout(d: &[u8]) -> Option<(usize, usize, usize, usize)> {
+    let f = |o: usize| {
+        d.get(o..o + 8)
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+            .filter(|v| v.is_finite() && v.abs() < 1e6)
     };
     for count_at in [0x50, 0x48] {
         let n = u16::from_le_bytes(d.get(count_at..count_at + 2)?.try_into().ok()?) as usize;
@@ -774,31 +850,7 @@ pub fn wall_components(
             else {
                 continue;
             };
-            let name_of = |o: usize| {
-                u32_at(o)
-                    .filter(|&v| v > 0)
-                    .and_then(|v| names.get(v))
-                    .map(str::to_string)
-            };
-            return Some(
-                (0..n)
-                    .map(|i| {
-                        let b = base(i);
-                        let units: Vec<u16> = crate::utf16le_units(&d[b..b + 0x80])
-                            .into_iter()
-                            .take_while(|&u| u != 0)
-                            .collect();
-                        vwx_model::WallComponent {
-                            name: String::from_utf16_lossy(&units),
-                            class: name_of(b + k - 8),
-                            material: name_of(b + k - 4),
-                            function: u16::from_le_bytes([d[b + k - 10], d[b + k - 9]]),
-                            outer: f(b + k).unwrap(),
-                            inner: f(b + k + 8).unwrap(),
-                        }
-                    })
-                    .collect(),
-            );
+            return Some((count_at, size, k, tail));
         }
     }
     None
@@ -1032,6 +1084,9 @@ fn invert(t: &vwx_model::Transform) -> Option<vwx_model::Transform> {
 /// as a translation on the wall.
 fn place_walls(doc: &mut Document, recs: &[RawRecord<'_>], object_of: &[Option<usize>], rev: u32) {
     for (i, r) in recs.iter().enumerate() {
+        if let (Some(oi), Some(w)) = (object_of[i], crate::geometry::wall_record(r, rev)) {
+            doc.objects[oi].wall_record = Some(w);
+        }
         let (Some(oi), Some(bottom)) = (object_of[i], crate::geometry::wall_bottom(r, rev)) else {
             continue;
         };
@@ -1206,6 +1261,9 @@ fn build_extrusions(
             holes: Vec::new(),
             depth,
         }];
+        if r.type_code == crate::geometry::SLAB {
+            doc.objects[oi].slab_base = Some(base);
+        }
         // Slab heights are absolute; the model keeps z relative to the layer.
         let base = base - layer_elevation(doc, oi);
         if base != 0.0 && doc.objects[oi].transform.is_none() {

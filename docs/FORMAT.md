@@ -509,6 +509,22 @@ Coordenadas 3D en marco normal (x, y, z), sin el cambio de ejes de lo 2D.
   u32 primer vértice}`; 19 = Parasolid XT binario (`PS\0\0\03: TRANSMIT FILE
   created by modeller`). La caché es solo alambre (aristas), no caras; el sólido
   real se lee del XT de Parasolid (sección 1.15).
+  El directorio no siempre va en 0x60: se busca entre 0x30 y 0x80 como el par
+  `{u16 tipo, 00, u32 0x5A}` (en VW2018 y anteriores la primera sección no es la
+  0 y el XT es la sección 16, no la 19; `xtmesh::cache_directory`). Tras
+  `base + total` quedan 6 o 7 bytes de cola. Un archivo sin ningún 114 (VW2019,
+  0x9c0) recibe uno sintético (`xtwrite::empty_solid_cache`).
+- **Escribir un 114** (`xtwrite::solid_cache_record`, 2026-12-08): con un 114 de
+  la plantilla como molde (cabecera, etiqueta del XT y su cadena de modelador),
+  se rehacen el alambre (sección 0 con los vértices de las aristas, 13 con una
+  polilínea por arista) y el XT, y se reescriben el directorio y el total. El XT
+  (`xtwrite::transmit_file`) es un cuerpo sólido de caras planas, una por
+  triángulo de la malla: cuerpo, regiones exterior (`V`) e interior (`S`), dos
+  cáscaras (la exterior sin cuerpo y con cara delantera), y por cara su lazo,
+  plano, aletas y aristas (recta) y vértices (punto), con los esquemas base y
+  las cadenas `next`/`previous`/`next_at_vx`. Un XT indexa hasta 65 535 nodos:
+  una malla grande va en varios 114 (de a 4000 triángulos). El lector lo vuelve
+  a leer con la misma malla; no se comprobó en Vectorworks.
 - **Perfiles fuera de caja:** en archivos convertidos (Payne, creado en VW2010) el
   perfil de una extrusión está en el marco local pero su caja no, así que el perfil
   se lee sin la comprobación de caja. Extrusiones con perfil: 2296/2321.
@@ -684,6 +700,7 @@ Esto no dice cómo se guarda en disco, pero sí qué tenemos que encontrar.
 
 | Fecha | Archivo(s) | Hallazgo |
 |---|---|---|
+| 2026-12-08 | 75 del corpus | Escritor del 114 y de un XT de caras planas (`xtwrite`): todo cuerpo escrito se vuelve a leer igual. Directorio del 114 buscado por forma (VW2018: XT en la sección 16). |
 | 2026-12-02 | 45 viewports del corpus | Viewports (122): nombre, número, escala, vista, caja en la hoja, recorte (`porc`), anotaciones (`onna`) y visibilidad por capa y clase, 45/45. En `Document::viewports`. |
 | 2026-11-30 | 19 con Data Manager | `prmN_type`: byte bajo = tipo de valor (real, booleano 0/−1, entero, texto, enumeración); valores IFC tipados. XML `CustomPSetsData` (38 conjuntos, 912 propiedades). |
 | 2026-11-30 | marionette, SkatePark2 | Estilos con nombre y sus capas en `Document::styles`: 6 de losa y 30 de muro en el corpus. Techo 83: caras 71 hijas, cada una con una 71 duplicada. Referencia losa → estilo no encontrada. |
